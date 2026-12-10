@@ -8,6 +8,7 @@ import {
   Archive,
   ArchiveRestore,
   Check,
+  ChevronRight,
   Copy,
   ExternalLink,
   Mail,
@@ -60,6 +61,7 @@ export type SerializedLead = {
 type MainTab = "open" | "won" | "lost" | "archived" | "all";
 type OpenSubFilter = "all" | "NEW" | "waiting" | "CONTACTED" | "ESTIMATE_SENT";
 type SortMode = "waiting_first" | "newest" | "updated" | "name";
+type BulkAction = "archive" | "unarchive" | "delete" | LeadStage;
 
 const STAGE_OPTIONS: { value: LeadStage; label: string }[] = [
   { value: "NEW", label: "New" },
@@ -81,23 +83,6 @@ const OPEN_STAGES = new Set<string>(["NEW", "CONTACTED", "SITE_VISIT_SET", "ESTI
 
 function normalizeDisplayStage(stage: LeadStage): LeadStage {
   return stage === "SITE_VISIT_SET" ? "CONTACTED" : stage;
-}
-
-function stageBadgeClasses(stage: LeadStage): string {
-  const s = normalizeDisplayStage(stage);
-  if (s === "NEW") return "bg-amber-100 text-amber-900 border-amber-200";
-  if (s === "CONTACTED") return "bg-sky-100 text-sky-900 border-sky-200";
-  if (s === "ESTIMATE_SENT") return "bg-violet-100 text-violet-900 border-violet-200";
-  if (s === "WON") return "bg-emerald-100 text-emerald-900 border-emerald-200";
-  return "bg-slate-100 text-slate-700 border-slate-200";
-}
-
-function attributionBadgeClasses(tone: LeadAttribution["tone"]): string {
-  if (tone === "amber") return "bg-amber-50 text-amber-800 border-amber-200";
-  if (tone === "blue") return "bg-blue-50 text-blue-800 border-blue-200";
-  if (tone === "violet") return "bg-violet-50 text-violet-800 border-violet-200";
-  if (tone === "teal") return "bg-teal-50 text-teal-800 border-teal-200";
-  return "bg-slate-50 text-slate-600 border-slate-200";
 }
 
 function formatShortDate(iso: string): string {
@@ -128,6 +113,16 @@ function relativeTimeAgo(iso: string, nowMs: number): string {
   return `${days}d ago`;
 }
 
+const drawerSummary = "min-h-11 cursor-pointer rounded-xl px-4 py-3 text-sm font-medium text-slate-800 hover:bg-slate-50";
+const filterInput = "min-h-11 w-full rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-500 focus-visible:outline-2 focus-visible:outline-teal-700";
+
+function leadNotePreview(notes: string | null) {
+  return notes?.split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !/^(?:Timeline|City|ZIP):/i.test(line) && !/^(?:hi|hello|hey)[!,.:]?$/i.test(line))
+    .join(" ");
+}
+
 export function LeadsBoard({ leads, demo = false, nowIso }: { leads: SerializedLead[]; demo?: boolean; nowIso?: string }) {
   const router = useRouter();
   const [isPending, startTransition] = useTransition();
@@ -140,15 +135,16 @@ export function LeadsBoard({ leads, demo = false, nowIso }: { leads: SerializedL
   const [sortMode, setSortMode] = useState<SortMode>("waiting_first");
   const [query, setQuery] = useState("");
   const [showJobLinked, setShowJobLinked] = useState(false);
+  const [showFilters, setShowFilters] = useState(false);
+  const [selecting, setSelecting] = useState(false);
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
-  const [bulkStage, setBulkStage] = useState<LeadStage>("CONTACTED");
+  const [bulkAction, setBulkAction] = useState<BulkAction | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<{ ids: string[]; label: string; hasLinkedJobs: boolean } | null>(null);
 
   const [detailLeadId, setDetailLeadId] = useState<string | null>(null);
   const [showNewModal, setShowNewModal] = useState(false);
   const [toast, setToast] = useState<{ text: string; tone: "ok" | "error"; jobId?: string } | null>(null);
-  const [recentlyContactedId, setRecentlyContactedId] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
 
   // New lead form state
@@ -201,6 +197,7 @@ export function LeadsBoard({ leads, demo = false, nowIso }: { leads: SerializedL
         const id = hash.slice("#lead-".length);
         const match = leads.find((l) => l.id === id);
         if (match) {
+          setOpenFilter("all");
           if (match.archived) setTab("archived");
           else if (match.stage === "WON") setTab("won");
           else if (match.stage === "LOST") setTab("lost");
@@ -348,7 +345,6 @@ export function LeadsBoard({ leads, demo = false, nowIso }: { leads: SerializedL
   }
 
   function handleContactClick(lead: SerializedLead, channel: "call" | "text" | "email") {
-    if (lead.stage === "NEW") setRecentlyContactedId(lead.id);
     if (!demo) {
       void logLeadContactAction(lead.id, channel);
     }
@@ -361,7 +357,7 @@ export function LeadsBoard({ leads, demo = false, nowIso }: { leads: SerializedL
         showMessage(res.error || "Could not update lead stage.", "error");
         return;
       }
-      if (recentlyContactedId === lead.id) setRecentlyContactedId(null);
+      if (detailLeadId === lead.id) setEditStage(stage);
       if (res.convertedJobId) {
         showMessage(`Marked Won & linked to job "${res.convertedJobName || "New Job"}".`, "ok", res.convertedJobId);
       } else {
@@ -415,14 +411,14 @@ export function LeadsBoard({ leads, demo = false, nowIso }: { leads: SerializedL
     });
   }
 
-  function handleBulkAction(action: "archive" | "unarchive" | "stage") {
+  function handleBulkAction(action: "archive" | "unarchive" | "stage", stage?: LeadStage) {
     const ids = [...selectedIds];
     if (!ids.length) return;
     startTransition(async () => {
       const res = await bulkLeadMutationAction({
         leadIds: ids,
         action,
-        ...(action === "stage" ? { stage: bulkStage } : {}),
+        ...(action === "stage" ? { stage } : {}),
       });
       if (!res.ok) {
         showMessage(res.error || "Bulk update failed.", "error");
@@ -434,7 +430,7 @@ export function LeadsBoard({ leads, demo = false, nowIso }: { leads: SerializedL
           ? "Archived"
           : action === "unarchive"
             ? "Unarchived"
-            : `Moved to ${bulkStage.replaceAll("_", " ")} for`;
+            : `Moved to ${stage?.replaceAll("_", " ")} for`;
       showMessage(`${verb} ${res.count} lead${res.count === 1 ? "" : "s"}.`);
       router.refresh();
     });
@@ -511,158 +507,142 @@ export function LeadsBoard({ leads, demo = false, nowIso }: { leads: SerializedL
   }
 
   const selectedLeads = useMemo(() => leads.filter((l) => selectedIds.has(l.id)), [leads, selectedIds]);
+  const detailContact = detailLead ? leadContactLinks(detailLead) : null;
+  const detailStage = detailLead ? normalizeDisplayStage(detailLead.stage) : null;
+  const nextStage = detailStage === "NEW" ? { value: "CONTACTED", label: "Mark contacted" } as const
+    : detailStage === "CONTACTED" ? { value: "ESTIMATE_SENT", label: "Mark estimate sent" } as const
+    : detailStage === "LOST" ? { value: "CONTACTED", label: "Reopen" } as const
+    : null;
+  const selectedBulkAction = bulkAction ?? (tab === "archived" ? "unarchive" : "archive");
+  const hasExtraFilters = sourceFilter !== "ALL" || sortMode !== "waiting_first" || tab === "open" && showJobLinked;
 
   return (
     <div className="space-y-4">
-      {/* Top Header */}
-      <section className="rounded-2xl border border-slate-200 bg-white p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h1 className="text-lg font-semibold text-slate-900">Leads</h1>
-            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-600">
-              <span className="font-medium text-slate-900">{counts.open} open</span>
-              {counts.waiting > 0 ? (
-                <span className="rounded-full bg-red-100 px-2 py-0.5 font-semibold text-red-700">
-                  {counts.waiting} waiting 2h+
-                </span>
-              ) : null}
-              <span>· {counts.won} won</span>
-              <span>· {counts.lost} lost</span>
-              {counts.archived > 0 ? <span>· {counts.archived} archived</span> : null}
-            </div>
+      <header className="flex items-center justify-between gap-4 px-1 pb-1">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-950 sm:text-3xl">Leads</h1>
+          <p className="mt-1 text-sm text-slate-600">
+            {counts.open} open{counts.waiting > 0 && <> <span aria-hidden="true">·</span> {counts.waiting} awaiting reply</>}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowNewModal(true)}
+          className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-lg bg-teal-700 px-3.5 text-sm font-semibold text-white hover:bg-teal-800"
+        >
+          <Plus aria-hidden="true" className="h-4 w-4" />
+          New lead
+        </button>
+      </header>
+
+      <section aria-label="Lead filters" className="rounded-xl border border-slate-200 bg-white">
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2 p-3 sm:grid-cols-[minmax(0,1fr)_11rem_auto]">
+          <div className="relative col-span-2 sm:col-span-1">
+            <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+            <input
+              aria-label="Search leads"
+              type="search"
+              value={query}
+              onChange={(event) => { setQuery(event.target.value); clearSelection(); }}
+              placeholder="Search leads"
+              className={`${filterInput} pl-9`}
+            />
           </div>
+          <select
+            aria-label="Lead status"
+            value={tab === "open" && openFilter !== "all" ? openFilter : tab}
+            onChange={(event) => {
+              const status = event.target.value;
+              setBulkAction(null);
+              switch (status) {
+                case "NEW":
+                case "waiting":
+                case "CONTACTED":
+                case "ESTIMATE_SENT":
+                  setTab("open");
+                  setOpenFilter(status);
+                  break;
+                default:
+                  setTab(status as MainTab);
+                  setOpenFilter("all");
+              }
+              clearSelection();
+            }}
+            className={filterInput}
+          >
+            <option value="open">Open ({counts.open})</option>
+            <optgroup label="Open stages">
+              <option value="waiting">Awaiting reply ({counts.waiting})</option>
+              <option value="NEW">New ({counts.newCount})</option>
+              <option value="CONTACTED">Contacted ({counts.contacted})</option>
+              <option value="ESTIMATE_SENT">Estimate sent ({counts.estimateSent})</option>
+            </optgroup>
+            <option value="won">Won ({counts.won})</option>
+            <option value="lost">Lost ({counts.lost})</option>
+            <option value="archived">Archived ({counts.archived})</option>
+            <option value="all">All leads ({counts.all})</option>
+          </select>
           <button
             type="button"
-            onClick={() => setShowNewModal(true)}
-            className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800"
+            aria-expanded={showFilters}
+            aria-controls="lead-advanced-filters"
+            onClick={() => setShowFilters(!showFilters)}
+            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-200 px-3 text-sm font-medium text-slate-700 hover:bg-slate-50 aria-expanded:bg-slate-100"
           >
-            <Plus className="h-4 w-4" />
-            New Lead
+            <SlidersHorizontal aria-hidden="true" className="h-4 w-4" />
+            Filters{hasExtraFilters ? " (active)" : ""}
           </button>
         </div>
 
-        {/* Status Tabs */}
-        <div className="mt-4 flex gap-1.5 overflow-x-auto pb-1">
-          {(
-            [
-              { id: "open", label: "Open", count: counts.open },
-              { id: "won", label: "Won", count: counts.won },
-              { id: "lost", label: "Lost", count: counts.lost },
-              { id: "archived", label: "Archived", count: counts.archived },
-              { id: "all", label: "All", count: counts.all },
-            ] as const
-          ).map((item) => {
-            const active = tab === item.id;
-            return (
+        <div id="lead-advanced-filters" hidden={!showFilters}>
+          <div className="grid gap-3 border-t border-slate-200 p-3 sm:grid-cols-2">
+            <label className="grid gap-1 text-sm font-medium text-slate-700">
+              Source
+              <select
+                value={sourceFilter}
+                onChange={(event) => { setSourceFilter(event.target.value as LeadSource | "ALL"); clearSelection(); }}
+                className={filterInput}
+              >
+                <option value="ALL">All sources</option>
+                {SOURCE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+              </select>
+            </label>
+            <label className="grid gap-1 text-sm font-medium text-slate-700">
+              Sort by
+              <select value={sortMode} onChange={(event) => setSortMode(event.target.value as SortMode)} className={filterInput}>
+                <option value="waiting_first">Oldest waiting first</option>
+                <option value="newest">Newest first</option>
+                <option value="updated">Recently updated</option>
+                <option value="name">Name A–Z</option>
+              </select>
+            </label>
+            {tab === "open" && (counts.hiddenLinkedOpen > 0 || showJobLinked) ? (
+              <label className="flex min-h-8 items-center gap-2 text-sm text-slate-700 sm:col-span-2">
+                <input
+                  type="checkbox"
+                  checked={showJobLinked}
+                  onChange={(event) => { setShowJobLinked(event.target.checked); clearSelection(); }}
+                  className="size-4 accent-teal-700"
+                />
+                Include leads linked to jobs
+              </label>
+            ) : null}
+            {hasExtraFilters ? (
               <button
-                key={item.id}
                 type="button"
                 onClick={() => {
-                  setTab(item.id);
+                  setSourceFilter("ALL");
+                  setSortMode("waiting_first");
+                  setShowJobLinked(false);
                   clearSelection();
                 }}
-                className={`inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-sm font-semibold transition-colors ${
-                  active
-                    ? "bg-slate-900 text-white"
-                    : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
-                }`}
+                className="justify-self-start rounded py-1 text-sm font-medium text-teal-800 hover:underline"
               >
-                {item.label}
-                <span
-                  className={`rounded-full px-1.5 py-0.5 text-[11px] ${
-                    active ? "bg-white/20 text-white" : "bg-slate-200/80 text-slate-700"
-                  }`}
-                >
-                  {item.count}
-                </span>
+                Reset filters
               </button>
-            );
-          })}
-        </div>
-
-        {/* Sub-stage filters on Open tab */}
-        {tab === "open" ? (
-          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                { id: "all", label: `All Open (${counts.open})` },
-                { id: "NEW", label: `New (${counts.newCount})` },
-                { id: "waiting", label: `Waiting 2h+ (${counts.waiting})` },
-                { id: "CONTACTED", label: `Contacted (${counts.contacted})` },
-                { id: "ESTIMATE_SENT", label: `Estimate Sent (${counts.estimateSent})` },
-              ] as const
-            ).map((pill) => (
-              <button
-                key={pill.id}
-                type="button"
-                onClick={() => setOpenFilter(pill.id)}
-                className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
-                  openFilter === pill.id
-                    ? pill.id === "waiting"
-                      ? "bg-red-700 text-white"
-                      : "bg-teal-700 text-white"
-                    : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-                }`}
-              >
-                {pill.label}
-              </button>
-            ))}
-          </div>
-        ) : null}
-
-        {/* Search, Source Filter & Sort */}
-        <div className="mt-3 grid gap-2 sm:grid-cols-12">
-          <div className="relative sm:col-span-6">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search name, phone, town, service, notes, campaign…"
-              className="min-h-11 w-full rounded-xl border border-slate-300 bg-white pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400"
-            />
-          </div>
-          <div className="sm:col-span-3">
-            <select
-              aria-label="Filter by source"
-              value={sourceFilter}
-              onChange={(e) => setSourceFilter(e.target.value as LeadSource | "ALL")}
-              className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-800"
-            >
-              <option value="ALL">All sources</option>
-              {SOURCE_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="sm:col-span-3">
-            <select
-              aria-label="Sort leads"
-              value={sortMode}
-              onChange={(e) => setSortMode(e.target.value as SortMode)}
-              className="min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm text-slate-800"
-            >
-              <option value="waiting_first">Oldest waiting first</option>
-              <option value="newest">Newest first</option>
-              <option value="updated">Recently updated</option>
-              <option value="name">Name A–Z</option>
-            </select>
+            ) : null}
           </div>
         </div>
-
-        {tab === "open" && (counts.hiddenLinkedOpen > 0 || showJobLinked) ? (
-          <label className="mt-2.5 inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600">
-            <input
-              type="checkbox"
-              checked={showJobLinked}
-              onChange={(e) => setShowJobLinked(e.target.checked)}
-              className="rounded border-slate-300"
-            />
-            Show imported open leads already linked to jobs ({counts.hiddenLinkedOpen > 0 ? counts.hiddenLinkedOpen : "shown"})
-          </label>
-        ) : null}
       </section>
 
       {/* Toast Feedback Banner */}
@@ -692,326 +672,124 @@ export function LeadsBoard({ leads, demo = false, nowIso }: { leads: SerializedL
         </div>
       ) : null}
 
-      {/* Bulk Action Bar */}
       {selectedIds.size > 0 ? (
-        <section className="sticky top-2 z-20 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-900 bg-slate-900 p-3 text-white shadow-lg">
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            <span>{selectedIds.size} selected</span>
+        <section aria-label="Bulk lead actions" className="sticky top-2 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-900 p-3 text-white shadow-md">
+          <div className="flex items-center gap-3 text-sm">
+            <span className="font-semibold">{selectedIds.size} selected</span>
             <button
               type="button"
-              onClick={selectAllVisible}
-              className="rounded-lg bg-white/10 px-2.5 py-1 text-xs font-medium hover:bg-white/20"
+              onClick={selectedIds.size === visibleLeads.length ? clearSelection : selectAllVisible}
+              className="min-h-9 rounded-md px-2 text-xs font-medium hover:bg-white/10"
             >
-              All ({visibleLeads.length})
-            </button>
-            <button
-              type="button"
-              onClick={clearSelection}
-              className="rounded-lg bg-white/10 px-2.5 py-1 text-xs font-medium hover:bg-white/20"
-            >
-              Clear
+              {selectedIds.size === visibleLeads.length ? "Clear" : "Select all shown"}
             </button>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1">
-              <select
-                aria-label="Bulk stage"
-                value={bulkStage}
-                onChange={(e) => setBulkStage(e.target.value as LeadStage)}
-                className="min-h-9 rounded-lg border border-white/20 bg-slate-800 px-2 text-xs text-white"
-              >
-                {STAGE_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                disabled={isPending}
-                onClick={() => handleBulkAction("stage")}
-                className="min-h-9 rounded-lg bg-teal-600 px-3 text-xs font-semibold text-white hover:bg-teal-500 disabled:opacity-50"
-              >
-                Move
-              </button>
-            </div>
+            <select
+              aria-label="Bulk action"
+              value={selectedBulkAction}
+              onChange={(event) => setBulkAction(event.target.value as BulkAction)}
+              className="min-h-9 rounded-md border border-white/25 bg-slate-800 px-2 text-sm text-white"
+            >
+              <option value="archive">Archive</option>
+              <option value="unarchive">Restore</option>
+              <optgroup label="Change stage">
+                {STAGE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+              </optgroup>
+              <option value="delete">Delete permanently</option>
+            </select>
             <button
               type="button"
               disabled={isPending}
-              onClick={() => handleBulkAction(tab === "archived" ? "unarchive" : "archive")}
-              className="inline-flex min-h-9 items-center gap-1 rounded-lg bg-white/15 px-3 text-xs font-semibold text-white hover:bg-white/25 disabled:opacity-50"
+              onClick={() => {
+                if (selectedBulkAction === "delete") requestDelete(selectedLeads);
+                else if (selectedBulkAction === "archive" || selectedBulkAction === "unarchive") handleBulkAction(selectedBulkAction);
+                else handleBulkAction("stage", selectedBulkAction);
+              }}
+              className="min-h-9 rounded-md bg-white px-3 text-sm font-semibold text-slate-900 hover:bg-slate-100 disabled:opacity-50"
             >
-              {tab === "archived" ? <ArchiveRestore className="h-3.5 w-3.5" /> : <Archive className="h-3.5 w-3.5" />}
-              {tab === "archived" ? "Unarchive" : "Archive"}
-            </button>
-            <button
-              type="button"
-              disabled={isPending}
-              onClick={() => requestDelete(selectedLeads)}
-              className="inline-flex min-h-9 items-center gap-1 rounded-lg bg-red-600 px-3 text-xs font-semibold text-white hover:bg-red-500 disabled:opacity-50"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              Delete
+              Apply
             </button>
           </div>
         </section>
       ) : null}
 
-      {/* Lead Cards List */}
-      {visibleLeads.length === 0 ? (
-        <section className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center">
-          <p className="text-sm font-semibold text-slate-900">No leads match this view.</p>
-          <p className="mt-1 text-xs text-slate-500">
-            {query || sourceFilter !== "ALL"
-              ? "Try clearing your search or source filter."
-              : tab === "archived"
-                ? "Archived leads stay safely out of your callback queue and can be restored anytime."
-                : "New inquiries from rhipros.com or manual entries will show up here."}
+      <section aria-label="Lead results" className="rounded-xl border border-slate-200 bg-white">
+        <div className="flex min-h-12 items-center justify-between gap-2 rounded-t-xl border-b border-slate-200 bg-slate-50/70 px-3 sm:px-4">
+          <p aria-live="polite" className="text-xs font-medium text-slate-600">
+            {visibleLeads.length} {visibleLeads.length === 1 ? "lead" : "leads"}
           </p>
-        </section>
-      ) : (
-        <div className="space-y-3">
-          {visibleLeads.map((lead) => {
-            const displayStage = normalizeDisplayStage(lead.stage);
-            const contact = leadContactLinks({
-              contactName: lead.contactName,
-              phone: lead.phone,
-              email: lead.email,
-              serviceType: lead.serviceType,
-              stage: displayStage,
-            });
-            const waiting = !lead.archived && displayStage === "NEW" ? leadWaitAlert(new Date(lead.createdAt), nowDate) : null;
-            const checked = selectedIds.has(lead.id);
-            const displayPhone = formatDisplayPhone(lead.phone);
-            const contactButtons = [
-              contact.call ? { key: "call" as const, href: contact.call, label: "Call", icon: Phone, style: "bg-teal-700 text-white hover:bg-teal-800" } : null,
-              contact.text ? { key: "text" as const, href: contact.text, label: "Text", icon: MessageSquare, style: "border border-teal-700 text-teal-800 hover:bg-teal-50" } : null,
-              contact.email ? { key: "email" as const, href: contact.email, label: "Email", icon: Mail, style: "border border-slate-300 text-slate-800 hover:bg-slate-50" } : null,
-            ].filter((btn): btn is NonNullable<typeof btn> => btn !== null);
-
-            return (
-              <article
-                key={lead.id}
-                id={`lead-${lead.id}`}
-                className={`scroll-mt-20 rounded-2xl border bg-white p-4 transition-colors ${
-                  checked ? "border-teal-600 ring-1 ring-teal-600" : "border-slate-200"
-                }`}
-              >
-                <div className="flex items-start gap-3">
-                  <input
-                    type="checkbox"
-                    aria-label={`Select ${lead.contactName}`}
-                    checked={checked}
-                    onChange={() => toggleSelected(lead.id)}
-                    className="mt-1 h-4 w-4 rounded border-slate-300 text-teal-700"
-                  />
-                  <div className="min-w-0 flex-1">
-                    {/* Top Row: Name + Badges + Date */}
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => openDetail(lead)}
-                            className="text-left text-base font-semibold text-slate-900 hover:text-teal-800 hover:underline"
-                          >
-                            {lead.contactName}
-                          </button>
-                          <span className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${stageBadgeClasses(lead.stage)}`}>
-                            {displayStage.replaceAll("_", " ")}
-                          </span>
-                          {lead.archived ? (
-                            <span className="rounded-full border border-slate-300 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
-                              Archived
-                            </span>
-                          ) : null}
-                          {waiting ? (
-                            <span className="rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-semibold text-red-700">
-                              {waiting}
-                            </span>
-                          ) : null}
-                        </div>
-
-                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600">
-                          <span className="font-medium text-slate-800">{lead.serviceType || "Service TBD"}</span>
-                          <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${attributionBadgeClasses(lead.attribution.tone)}`}>
-                            {lead.attribution.badge}
-                          </span>
-                          {lead.attribution.timeline ? (
-                            <span className="text-slate-500">· {lead.attribution.timeline}</span>
-                          ) : null}
-                        </div>
-                      </div>
-                      <span className="shrink-0 text-xs text-slate-400" title={formatDateTime(lead.createdAt)}>
-                        {formatShortDate(lead.createdAt)}
-                      </span>
-                    </div>
-
-                    {/* Contact + Address line */}
-                    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
-                      {displayPhone ? <span>{displayPhone}</span> : null}
-                      {lead.email ? <span className="truncate">{lead.email}</span> : null}
-                      {lead.address ? (
-                        <span className="inline-flex items-center gap-1 text-slate-700">
-                          <MapPin className="h-3.5 w-3.5 text-slate-400" />
-                          {lead.address}
-                        </span>
-                      ) : lead.attribution.cityZip ? (
-                        <span className="inline-flex items-center gap-1 text-slate-700">
-                          <MapPin className="h-3.5 w-3.5 text-slate-400" />
-                          {lead.attribution.cityZip}
-                        </span>
-                      ) : null}
-                    </div>
-
-                    {lead.stage === "LOST" && lead.lostReason ? (
-                      <p className="mt-1.5 text-xs text-slate-600">
-                        <span className="font-semibold text-slate-700">Lost reason:</span> {lead.lostReason}
-                      </p>
-                    ) : null}
-
-                    {lead.lastContact ? (
-                      <p className="mt-1 text-[11px] text-teal-800">
-                        Last reached out {relativeTimeAgo(lead.lastContact.at, nowMs)} via {lead.lastContact.channel}
-                      </p>
-                    ) : null}
-
-                    {lead.notes ? (
-                      <p className="mt-2 line-clamp-3 whitespace-pre-wrap rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-700">
-                        {lead.notes}
-                      </p>
-                    ) : null}
-
-                    {/* Quick Outreach Prompt right after tapping Call/Text/Email on a NEW lead */}
-                    {recentlyContactedId === lead.id && displayStage === "NEW" ? (
-                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-teal-200 bg-teal-50 px-3 py-2 text-xs text-teal-950">
-                        <span>Just reached out to {lead.contactName}?</span>
-                        <button
-                          type="button"
-                          disabled={isPending}
-                          onClick={() => handleQuickStage(lead, "CONTACTED")}
-                          className="rounded-lg bg-teal-700 px-3 py-1 font-semibold text-white hover:bg-teal-800"
-                        >
-                          Mark Contacted
-                        </button>
-                      </div>
-                    ) : null}
-
-                    {/* Contact + Progression + Management Actions */}
-                    <div className="mt-3 flex flex-wrap items-center gap-2">
-                      {contactButtons.map((btn) => {
-                        const Icon = btn.icon;
-                        return (
-                          <a
-                            key={btn.key}
-                            href={btn.href}
-                            onClick={() => handleContactClick(lead, btn.key)}
-                            className={`inline-flex min-h-10 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors ${btn.style}`}
-                          >
-                            <Icon className="h-3.5 w-3.5" />
-                            {btn.label}
-                          </a>
-                        );
-                      })}
-
-                      {/* Smart primary progression button */}
-                      {lead.archived ? (
-                        <button
-                          type="button"
-                          disabled={isPending}
-                          onClick={() => handleArchiveToggle(lead)}
-                          className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-                        >
-                          <ArchiveRestore className="h-3.5 w-3.5" />
-                          Restore
-                        </button>
-                      ) : displayStage === "NEW" ? (
-                        <button
-                          type="button"
-                          disabled={isPending}
-                          onClick={() => handleQuickStage(lead, "CONTACTED")}
-                          className="inline-flex min-h-10 items-center rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
-                        >
-                          Mark Contacted
-                        </button>
-                      ) : displayStage === "CONTACTED" ? (
-                        <button
-                          type="button"
-                          disabled={isPending}
-                          onClick={() => handleQuickStage(lead, "ESTIMATE_SENT")}
-                          className="inline-flex min-h-10 items-center rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
-                        >
-                          Estimate Sent
-                        </button>
-                      ) : displayStage === "ESTIMATE_SENT" && !lead.jobId ? (
-                        <button
-                          type="button"
-                          disabled={isPending}
-                          onClick={() => handleConvertLead(lead)}
-                          className="inline-flex min-h-10 items-center rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-                        >
-                          Convert to Job
-                        </button>
-                      ) : displayStage === "LOST" ? (
-                        <button
-                          type="button"
-                          disabled={isPending}
-                          onClick={() => handleQuickStage(lead, "CONTACTED")}
-                          className="inline-flex min-h-10 items-center rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
-                        >
-                          Reopen
-                        </button>
-                      ) : null}
-
-                      {lead.jobId ? (
-                        <Link
-                          href={`/jobs/${lead.jobId}`}
-                          className="inline-flex min-h-10 items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
-                        >
-                          Open Job <ExternalLink className="h-3.5 w-3.5" />
-                        </Link>
-                      ) : null}
-
-                      <div className="ml-auto flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => openDetail(lead)}
-                          className="inline-flex min-h-10 items-center gap-1 rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                        >
-                          <SlidersHorizontal className="h-3.5 w-3.5" />
-                          Details
-                        </button>
-                        {!lead.archived ? (
-                          <button
-                            type="button"
-                            disabled={isPending}
-                            onClick={() => handleArchiveToggle(lead)}
-                            title="Archive lead"
-                            aria-label={`Archive ${lead.contactName}`}
-                            className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
-                          >
-                            <Archive className="h-4 w-4" />
-                          </button>
-                        ) : null}
-                        <button
-                          type="button"
-                          disabled={isPending}
-                          onClick={() => requestDelete([lead])}
-                          title="Delete lead"
-                          aria-label={`Delete ${lead.contactName}`}
-                          className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-xl border border-red-200 text-red-600 hover:bg-red-50 hover:text-red-700 disabled:opacity-50"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </article>
-            );
-          })}
+          {selecting || visibleLeads.length > 0 ? (
+            <button
+              type="button"
+              aria-pressed={selecting}
+              onClick={() => {
+                setSelecting(!selecting);
+                setBulkAction(null);
+                clearSelection();
+              }}
+              className="min-h-10 rounded-lg px-2 text-sm font-semibold text-teal-800 hover:bg-teal-50"
+            >
+              {selecting ? "Done" : "Select"}
+            </button>
+          ) : null}
         </div>
-      )}
+        {visibleLeads.length === 0 ? (
+          <div className="px-4 py-10 text-center text-sm text-slate-600">
+            {query.trim() || hasExtraFilters || openFilter !== "all" && tab === "open"
+              ? "No leads match your search or filters."
+              : tab === "open" ? "No open leads." : "No leads in this view."}
+          </div>
+        ) : (
+          <ul className="divide-y divide-slate-100">
+            {visibleLeads.map((lead) => {
+              const stage = normalizeDisplayStage(lead.stage);
+              const waiting = !lead.archived && stage === "NEW" ? leadWaitAlert(new Date(lead.createdAt), nowDate) : null;
+              const status = lead.archived ? "Archived" : STAGE_OPTIONS.find((option) => option.value === stage)?.label;
+              const context = [lead.serviceType, lead.attribution.cityZip || lead.address].filter(Boolean).join(" · ");
+              const preview = lead.stage === "LOST" && lead.lostReason ? lead.lostReason : leadNotePreview(lead.notes);
+              const checked = selectedIds.has(lead.id);
+
+              return (
+                <li key={lead.id} id={`lead-${lead.id}`} className={`flex scroll-mt-20 items-center last:rounded-b-xl ${checked ? "bg-teal-50" : "hover:bg-slate-50"}`}>
+                  {selecting ? (
+                    <label className="grid min-h-11 w-11 shrink-0 place-items-center">
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${lead.contactName}`}
+                        checked={checked}
+                        onChange={() => toggleSelected(lead.id)}
+                        className="size-4 accent-teal-700"
+                      />
+                    </label>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => selecting ? toggleSelected(lead.id) : openDetail(lead)}
+                    aria-label={selecting ? `Toggle selection for ${lead.contactName}` : `Open ${lead.contactName}`}
+                    className={`flex min-h-20 min-w-0 flex-1 items-center gap-3 py-3 pr-3 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-teal-700 sm:gap-5 sm:pr-4 ${selecting ? "" : "pl-3 sm:pl-4"}`}
+                  >
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-semibold text-slate-950 sm:text-base">{lead.contactName}</span>
+                      {context ? <span className="mt-0.5 block truncate text-xs text-slate-700 sm:text-sm">{context}</span> : null}
+                      {preview ? <span className="mt-0.5 block truncate text-xs text-slate-500 sm:text-sm">{preview}</span> : null}
+                    </span>
+                    <span className="shrink-0 text-right text-xs sm:text-sm">
+                      <span className={`block font-medium ${waiting ? "text-amber-800" : "text-slate-700"}`}>{waiting || status}</span>
+                      {!waiting ? (
+                        <time dateTime={lead.createdAt} title={formatDateTime(lead.createdAt)} className="mt-0.5 block text-xs text-slate-500">
+                          {formatShortDate(lead.createdAt)}
+                        </time>
+                      ) : null}
+                    </span>
+                    {!selecting ? <ChevronRight aria-hidden="true" className="hidden size-4 shrink-0 text-slate-400 sm:block" /> : null}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
 
       {/* New Lead Modal (#new-lead-form anchor target for FAB) */}
       <div id="new-lead-form" className="scroll-mt-20">
@@ -1127,12 +905,12 @@ export function LeadsBoard({ leads, demo = false, nowIso }: { leads: SerializedL
       {/* Lead Detail & Edit Drawer / Modal */}
       {detailLead ? (
         <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/50">
-          <div className="flex h-full w-full max-w-xl flex-col bg-white shadow-2xl">
+          <div key={detailLead.id} role="dialog" aria-modal="true" aria-labelledby="lead-detail-title" className="flex h-full w-full max-w-xl flex-col bg-white shadow-2xl">
             <header className="flex items-start justify-between gap-3 border-b border-slate-200 p-4">
               <div>
-                <h2 className="text-lg font-semibold text-slate-900">{detailLead.contactName}</h2>
+                <h2 id="lead-detail-title" className="text-xl font-semibold text-slate-950">{detailLead.contactName}</h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  Created {formatDateTime(detailLead.createdAt)} · Updated {formatDateTime(detailLead.updatedAt)}
+                  {detailLead.archived ? "Archived" : STAGE_OPTIONS.find((option) => option.value === detailStage)?.label} · Received {formatDateTime(detailLead.createdAt)}
                 </p>
               </div>
               <button
@@ -1146,263 +924,324 @@ export function LeadsBoard({ leads, demo = false, nowIso }: { leads: SerializedL
             </header>
 
             <div className="flex-1 space-y-5 overflow-y-auto p-4">
-              {/* Quick Copy / Contact Strip */}
-              <div className="flex flex-wrap gap-2">
-                {detailLead.phone ? (
-                  <button
-                    type="button"
-                    onClick={() => void copyText("phone", formatDisplayPhone(detailLead.phone))}
-                    className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-800 hover:bg-slate-100"
-                  >
-                    {copiedField === "phone" ? <Check className="h-3.5 w-3.5 text-teal-700" /> : <Copy className="h-3.5 w-3.5" />}
-                    {formatDisplayPhone(detailLead.phone)}
-                  </button>
-                ) : null}
-                {detailLead.email ? (
-                  <button
-                    type="button"
-                    onClick={() => void copyText("email", detailLead.email!)}
-                    className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-800 hover:bg-slate-100"
-                  >
-                    {copiedField === "email" ? <Check className="h-3.5 w-3.5 text-teal-700" /> : <Copy className="h-3.5 w-3.5" />}
-                    {detailLead.email}
-                  </button>
-                ) : null}
-                {detailLead.address ? (
-                  <a
-                    href={`https://maps.google.com/?q=${encodeURIComponent(detailLead.address)}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-teal-800 hover:bg-teal-50"
-                  >
-                    <MapPin className="h-3.5 w-3.5" />
-                    Maps
-                  </a>
-                ) : null}
-              </div>
-
-              {/* Edit Details & Stage Form */}
-              <form onSubmit={handleSaveDetails} className="space-y-3 rounded-2xl border border-slate-200 p-4">
-                <h3 className="text-sm font-semibold text-slate-900">Lead details & stage</h3>
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <label className="block text-xs font-medium text-slate-700 sm:col-span-2">
-                    Contact name *
-                    <input
-                      required
-                      value={editName}
-                      onChange={(e) => setEditName(e.target.value)}
-                      className="mt-1 min-h-10 w-full rounded-xl border border-slate-300 px-3 text-sm"
-                    />
-                  </label>
-                  <label className="block text-xs font-medium text-slate-700">
-                    Stage
-                    <select
-                      value={editStage}
-                      onChange={(e) => setEditStage(e.target.value as LeadStage)}
-                      className="mt-1 min-h-10 w-full rounded-xl border border-slate-300 px-3 text-sm"
-                    >
-                      {STAGE_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="block text-xs font-medium text-slate-700">
-                    Source
-                    <select
-                      value={editSource}
-                      onChange={(e) => setEditSource(e.target.value as LeadSource)}
-                      className="mt-1 min-h-10 w-full rounded-xl border border-slate-300 px-3 text-sm"
-                    >
-                      {SOURCE_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  {editStage === "LOST" ? (
-                    <label className="block text-xs font-medium text-slate-700 sm:col-span-2">
-                      Lost reason
-                      <input
-                        value={editLostReason}
-                        onChange={(e) => setEditLostReason(e.target.value)}
-                        placeholder="Price, went with another contractor, out of area, spam…"
-                        className="mt-1 min-h-10 w-full rounded-xl border border-slate-300 px-3 text-sm"
-                      />
-                    </label>
+              <section aria-label="Lead inquiry" className="space-y-3">
+                <div className="flex flex-wrap gap-x-2 gap-y-1 text-sm text-slate-600">
+                  <span className="font-medium text-slate-800">{detailLead.serviceType || "Service unspecified"}</span>
+                  {detailLead.address || detailLead.attribution.cityZip ? (
+                    <span>· {detailLead.address || detailLead.attribution.cityZip}</span>
                   ) : null}
-                  <label className="block text-xs font-medium text-slate-700">
-                    Phone
-                    <input
-                      value={editPhone}
-                      onChange={(e) => setEditPhone(e.target.value)}
-                      className="mt-1 min-h-10 w-full rounded-xl border border-slate-300 px-3 text-sm"
-                    />
-                  </label>
-                  <label className="block text-xs font-medium text-slate-700">
-                    Email
-                    <input
-                      type="email"
-                      value={editEmail}
-                      onChange={(e) => setEditEmail(e.target.value)}
-                      className="mt-1 min-h-10 w-full rounded-xl border border-slate-300 px-3 text-sm"
-                    />
-                  </label>
-                  <label className="block text-xs font-medium text-slate-700 sm:col-span-2">
-                    Address / Town
-                    <input
-                      value={editAddress}
-                      onChange={(e) => setEditAddress(e.target.value)}
-                      className="mt-1 min-h-10 w-full rounded-xl border border-slate-300 px-3 text-sm"
-                    />
-                  </label>
-                  <label className="block text-xs font-medium text-slate-700 sm:col-span-2">
-                    Service type
-                    <input
-                      value={editService}
-                      onChange={(e) => setEditService(e.target.value)}
-                      className="mt-1 min-h-10 w-full rounded-xl border border-slate-300 px-3 text-sm"
-                    />
-                  </label>
-                  <label className="block text-xs font-medium text-slate-700 sm:col-span-2">
-                    Notes
-                    <textarea
-                      rows={4}
-                      value={editNotes}
-                      onChange={(e) => setEditNotes(e.target.value)}
-                      className="mt-1 w-full rounded-xl border border-slate-300 p-3 text-sm"
-                    />
-                  </label>
+                  {detailLead.attribution.timeline ? <span>· {detailLead.attribution.timeline}</span> : null}
                 </div>
-                {editError ? <p className="text-xs font-medium text-red-700">{editError}</p> : null}
-                <button
-                  type="submit"
-                  disabled={isPending}
-                  className="min-h-10 w-full rounded-xl bg-teal-700 px-4 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
-                >
-                  {isPending ? "Saving…" : "Save Changes"}
-                </button>
-              </form>
-
-              {/* Convert to Job / Linked Job */}
-              <section className="rounded-2xl border border-slate-200 p-4">
-                <h3 className="text-sm font-semibold text-slate-900">Job link</h3>
-                {detailLead.jobId ? (
-                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3">
-                    <div>
-                      <p className="text-sm font-semibold text-emerald-950">{detailLead.jobName || "Linked Job"}</p>
-                      {detailLead.jobStatus ? (
-                        <p className="text-xs text-emerald-800">Status: {detailLead.jobStatus.replaceAll("_", " ")}</p>
-                      ) : null}
-                    </div>
-                    <Link
-                      href={`/jobs/${detailLead.jobId}`}
-                      className="inline-flex min-h-9 items-center gap-1 rounded-lg bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-800"
+                {detailLead.notes ? (
+                  <p className="whitespace-pre-line break-words rounded-xl bg-slate-50 px-4 py-3 text-sm leading-relaxed text-slate-800">{detailLead.notes}</p>
+                ) : null}
+                {detailLead.stage === "LOST" && detailLead.lostReason ? (
+                  <p className="text-sm text-slate-700"><strong>Lost reason</strong> {detailLead.lostReason}</p>
+                ) : null}
+                {detailLead.lastContact ? (
+                  <p className="text-xs text-slate-600">Last contact {relativeTimeAgo(detailLead.lastContact.at, nowMs)} via {detailLead.lastContact.channel}</p>
+                ) : null}
+                <div className="flex flex-wrap items-center gap-2">
+                  {([
+                    { channel: "call", href: detailContact?.call, label: "Call", Icon: Phone },
+                    { channel: "text", href: detailContact?.text, label: "Text", Icon: MessageSquare },
+                    { channel: "email", href: detailContact?.email, label: "Email", Icon: Mail },
+                  ] as const).map(({ channel, href, label, Icon }) => href ? (
+                    <a
+                      key={channel}
+                      href={href}
+                      onClick={() => handleContactClick(detailLead, channel)}
+                      className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-sm font-medium text-slate-800 hover:bg-slate-50"
                     >
-                      Open Job <ExternalLink className="h-3.5 w-3.5" />
-                    </Link>
-                  </div>
-                ) : (
-                  <div className="mt-2 flex flex-col gap-2 sm:flex-row">
-                    <input
-                      value={convertJobName}
-                      onChange={(e) => setConvertJobName(e.target.value)}
-                      placeholder="Custom job name (optional)"
-                      className="min-h-10 flex-1 rounded-xl border border-slate-300 px-3 text-sm"
-                    />
+                      <Icon aria-hidden="true" className="size-4" />
+                      {label}
+                    </a>
+                  ) : null)}
+                  {!detailLead.archived && nextStage ? (
                     <button
                       type="button"
                       disabled={isPending}
-                      onClick={() => handleConvertLead(detailLead, convertJobName)}
-                      className="min-h-10 rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                      onClick={() => handleQuickStage(detailLead, nextStage.value)}
+                      className="min-h-10 rounded-lg bg-teal-700 px-3 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
                     >
-                      Convert to Job
+                      {nextStage.label}
+                    </button>
+                  ) : null}
+                </div>
+              </section>
+
+              <details className="rounded-xl border border-slate-200">
+                <summary className={drawerSummary}>Edit lead</summary>
+                <form onSubmit={handleSaveDetails} className="space-y-3 px-4 pb-4">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="block text-xs font-medium text-slate-700 sm:col-span-2">
+                      Contact name *
+                      <input
+                        required
+                        value={editName}
+                        onChange={(e) => setEditName(e.target.value)}
+                        className="mt-1 min-h-10 w-full rounded-xl border border-slate-300 px-3 text-sm"
+                      />
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Stage
+                      <select
+                        value={editStage}
+                        onChange={(e) => setEditStage(e.target.value as LeadStage)}
+                        className="mt-1 min-h-10 w-full rounded-xl border border-slate-300 px-3 text-sm"
+                      >
+                        {STAGE_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Source
+                      <select
+                        value={editSource}
+                        onChange={(e) => setEditSource(e.target.value as LeadSource)}
+                        className="mt-1 min-h-10 w-full rounded-xl border border-slate-300 px-3 text-sm"
+                      >
+                        {SOURCE_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {editStage === "LOST" ? (
+                      <label className="block text-xs font-medium text-slate-700 sm:col-span-2">
+                        Lost reason
+                        <input
+                          value={editLostReason}
+                          onChange={(e) => setEditLostReason(e.target.value)}
+                          placeholder="Price, went with another contractor, out of area, spam…"
+                          className="mt-1 min-h-10 w-full rounded-xl border border-slate-300 px-3 text-sm"
+                        />
+                      </label>
+                    ) : null}
+                    <label className="block text-xs font-medium text-slate-700">
+                      Phone
+                      <input
+                        value={editPhone}
+                        onChange={(e) => setEditPhone(e.target.value)}
+                        className="mt-1 min-h-10 w-full rounded-xl border border-slate-300 px-3 text-sm"
+                      />
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700">
+                      Email
+                      <input
+                        type="email"
+                        value={editEmail}
+                        onChange={(e) => setEditEmail(e.target.value)}
+                        className="mt-1 min-h-10 w-full rounded-xl border border-slate-300 px-3 text-sm"
+                      />
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700 sm:col-span-2">
+                      Address / Town
+                      <input
+                        value={editAddress}
+                        onChange={(e) => setEditAddress(e.target.value)}
+                        className="mt-1 min-h-10 w-full rounded-xl border border-slate-300 px-3 text-sm"
+                      />
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700 sm:col-span-2">
+                      Service type
+                      <input
+                        value={editService}
+                        onChange={(e) => setEditService(e.target.value)}
+                        className="mt-1 min-h-10 w-full rounded-xl border border-slate-300 px-3 text-sm"
+                      />
+                    </label>
+                    <label className="block text-xs font-medium text-slate-700 sm:col-span-2">
+                      Notes
+                      <textarea
+                        rows={4}
+                        value={editNotes}
+                        onChange={(e) => setEditNotes(e.target.value)}
+                        className="mt-1 w-full rounded-xl border border-slate-300 p-3 text-sm"
+                      />
+                    </label>
+                  </div>
+                  {editError ? <p className="text-xs font-medium text-red-700">{editError}</p> : null}
+                  <button
+                    type="submit"
+                    disabled={isPending}
+                    className="min-h-10 w-full rounded-xl bg-teal-700 px-4 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+                  >
+                    {isPending ? "Saving…" : "Save Changes"}
+                  </button>
+                </form>
+              </details>
+
+              <details className="rounded-xl border border-slate-200">
+                <summary className={drawerSummary}>More details</summary>
+                <div className="space-y-3 px-4 pb-3">
+                  <section>
+                    <h3 className="mb-2 text-sm font-medium text-slate-800">Contact information</h3>
+                    <div className="flex flex-wrap gap-2">
+                      {detailLead.phone ? (
+                        <button
+                          type="button"
+                          onClick={() => void copyText("phone", formatDisplayPhone(detailLead.phone))}
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-800 hover:bg-slate-100"
+                        >
+                          {copiedField === "phone" ? <Check className="h-3.5 w-3.5 text-teal-700" /> : <Copy className="h-3.5 w-3.5" />}
+                          {formatDisplayPhone(detailLead.phone)}
+                        </button>
+                      ) : null}
+                      {detailLead.email ? (
+                        <button
+                          type="button"
+                          onClick={() => void copyText("email", detailLead.email!)}
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-slate-800 hover:bg-slate-100"
+                        >
+                          {copiedField === "email" ? <Check className="h-3.5 w-3.5 text-teal-700" /> : <Copy className="h-3.5 w-3.5" />}
+                          {detailLead.email}
+                        </button>
+                      ) : null}
+                      {detailLead.address ? (
+                        <a
+                          href={`https://maps.google.com/?q=${encodeURIComponent(detailLead.address)}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 text-xs font-medium text-teal-800 hover:bg-teal-50"
+                        >
+                          <MapPin className="h-3.5 w-3.5" />
+                          Maps
+                        </a>
+                      ) : null}
+                    </div>
+                  </section>
+
+                  <section className="border-t border-slate-200 pt-3">
+                    <h3 className="text-sm font-medium text-slate-800">{detailLead.jobId ? "Linked job" : "Convert to job"}</h3>
+                    {detailLead.jobId ? (
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+                        <div>
+                          <p className="text-sm font-semibold text-emerald-950">{detailLead.jobName || "Linked Job"}</p>
+                          {detailLead.jobStatus ? (
+                            <p className="text-xs text-emerald-800">Status: {detailLead.jobStatus.replaceAll("_", " ")}</p>
+                          ) : null}
+                        </div>
+                        <Link
+                          href={`/jobs/${detailLead.jobId}`}
+                          className="inline-flex min-h-9 items-center gap-1 rounded-lg bg-emerald-700 px-3 text-xs font-semibold text-white hover:bg-emerald-800"
+                        >
+                          Open Job <ExternalLink className="h-3.5 w-3.5" />
+                        </Link>
+                      </div>
+                    ) : (
+                      <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+                        <input
+                          value={convertJobName}
+                          onChange={(e) => setConvertJobName(e.target.value)}
+                          placeholder="Custom job name (optional)"
+                          className="min-h-10 flex-1 rounded-xl border border-slate-300 px-3 text-sm"
+                        />
+                        <button
+                          type="button"
+                          disabled={isPending}
+                          onClick={() => handleConvertLead(detailLead, convertJobName)}
+                          className="min-h-10 rounded-xl bg-slate-900 px-4 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                        >
+                          Convert to Job
+                        </button>
+                      </div>
+                    )}
+                  </section>
+
+                  <section className="border-t border-slate-200 pt-3">
+                    <h3 className="mb-2 text-sm font-medium text-slate-800">Source and attribution</h3>
+                    <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs text-slate-700">
+                      <div>
+                        <dt className="text-slate-500">Channel</dt>
+                        <dd className="font-medium text-slate-900">{detailLead.attribution.badge}</dd>
+                      </div>
+                      {detailLead.attribution.trafficSource ? (
+                        <div>
+                          <dt className="text-slate-500">Traffic source</dt>
+                          <dd className="font-medium text-slate-900">{detailLead.attribution.trafficSource}</dd>
+                        </div>
+                      ) : null}
+                      {detailLead.attribution.utmSource ? (
+                        <div>
+                          <dt className="text-slate-500">UTM Source / Medium</dt>
+                          <dd className="font-medium text-slate-900">
+                            {[detailLead.attribution.utmSource, detailLead.attribution.utmMedium].filter(Boolean).join(" / ")}
+                          </dd>
+                        </div>
+                      ) : null}
+                      {detailLead.attribution.utmCampaign ? (
+                        <div>
+                          <dt className="text-slate-500">Campaign</dt>
+                          <dd className="font-medium text-slate-900">{detailLead.attribution.utmCampaign}</dd>
+                        </div>
+                      ) : null}
+                      {detailLead.attribution.landingPath ? (
+                        <div>
+                          <dt className="text-slate-500">Landing page</dt>
+                          <dd className="font-medium text-slate-900">{detailLead.attribution.landingPath}</dd>
+                        </div>
+                      ) : null}
+                      {detailLead.attribution.submissionPage ? (
+                        <div>
+                          <dt className="text-slate-500">Submission page</dt>
+                          <dd className="font-medium text-slate-900">{detailLead.attribution.submissionPage}</dd>
+                        </div>
+                      ) : null}
+                      {detailLead.attribution.referrer ? (
+                        <div className="col-span-2">
+                          <dt className="text-slate-500">Referrer</dt>
+                          <dd className="break-all font-medium text-slate-900">{detailLead.attribution.referrer}</dd>
+                        </div>
+                      ) : null}
+                      {detailLead.attribution.timeline ? (
+                        <div>
+                          <dt className="text-slate-500">Timeline</dt>
+                          <dd className="font-medium text-slate-900">{detailLead.attribution.timeline}</dd>
+                        </div>
+                      ) : null}
+                      {detailLead.attribution.clickId ? (
+                        <div>
+                          <dt className="text-slate-500">Ad click ID</dt>
+                          <dd className="font-medium text-slate-900">{detailLead.attribution.clickId} tracked</dd>
+                        </div>
+                      ) : null}
+                    </dl>
+                  </section>
+
+                  {detailLead.history.length > 0 ? (
+                    <section className="border-t border-slate-200 pt-3">
+                      <h3 className="mb-2 text-sm font-medium text-slate-800">Activity history</h3>
+                      <ul className="space-y-1.5 text-xs text-slate-700">
+                        {detailLead.history.map((item, idx) => (
+                          <li key={`${item.at}-${idx}`} className="flex items-center justify-between gap-2">
+                            <span>{item.detail}</span>
+                            <span className="shrink-0 text-slate-400">{formatDateTime(item.at)}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  ) : null}
+                  <div className="border-t border-slate-200 pt-2">
+                    <button
+                      type="button"
+                      disabled={isPending}
+                      onClick={() => requestDelete([detailLead])}
+                      className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                      Delete permanently
                     </button>
                   </div>
-                )}
-              </section>
-
-              {/* Attribution & Source Metadata */}
-              <section className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-700">
-                <h3 className="text-sm font-semibold text-slate-900">Attribution & inquiry info</h3>
-                <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5">
-                  <div>
-                    <dt className="text-slate-500">Channel</dt>
-                    <dd className="font-medium text-slate-900">{detailLead.attribution.badge}</dd>
-                  </div>
-                  {detailLead.attribution.trafficSource ? (
-                    <div>
-                      <dt className="text-slate-500">Traffic source</dt>
-                      <dd className="font-medium text-slate-900">{detailLead.attribution.trafficSource}</dd>
-                    </div>
-                  ) : null}
-                  {detailLead.attribution.utmSource ? (
-                    <div>
-                      <dt className="text-slate-500">UTM Source / Medium</dt>
-                      <dd className="font-medium text-slate-900">
-                        {[detailLead.attribution.utmSource, detailLead.attribution.utmMedium].filter(Boolean).join(" / ")}
-                      </dd>
-                    </div>
-                  ) : null}
-                  {detailLead.attribution.utmCampaign ? (
-                    <div>
-                      <dt className="text-slate-500">Campaign</dt>
-                      <dd className="font-medium text-slate-900">{detailLead.attribution.utmCampaign}</dd>
-                    </div>
-                  ) : null}
-                  {detailLead.attribution.landingPath ? (
-                    <div>
-                      <dt className="text-slate-500">Landing page</dt>
-                      <dd className="font-medium text-slate-900">{detailLead.attribution.landingPath}</dd>
-                    </div>
-                  ) : null}
-                  {detailLead.attribution.submissionPage ? (
-                    <div>
-                      <dt className="text-slate-500">Submission page</dt>
-                      <dd className="font-medium text-slate-900">{detailLead.attribution.submissionPage}</dd>
-                    </div>
-                  ) : null}
-                  {detailLead.attribution.referrer ? (
-                    <div className="col-span-2">
-                      <dt className="text-slate-500">Referrer</dt>
-                      <dd className="break-all font-medium text-slate-900">{detailLead.attribution.referrer}</dd>
-                    </div>
-                  ) : null}
-                  {detailLead.attribution.timeline ? (
-                    <div>
-                      <dt className="text-slate-500">Timeline</dt>
-                      <dd className="font-medium text-slate-900">{detailLead.attribution.timeline}</dd>
-                    </div>
-                  ) : null}
-                  {detailLead.attribution.clickId ? (
-                    <div>
-                      <dt className="text-slate-500">Ad click ID</dt>
-                      <dd className="font-medium text-slate-900">{detailLead.attribution.clickId} tracked</dd>
-                    </div>
-                  ) : null}
-                </dl>
-              </section>
-
-              {/* Activity Timeline */}
-              {detailLead.history.length > 0 ? (
-                <section className="rounded-2xl border border-slate-200 p-4">
-                  <h3 className="text-sm font-semibold text-slate-900">Activity history</h3>
-                  <ul className="mt-2 space-y-1.5 text-xs text-slate-700">
-                    {detailLead.history.map((item, idx) => (
-                      <li key={`${item.at}-${idx}`} className="flex items-center justify-between gap-2">
-                        <span>{item.detail}</span>
-                        <span className="shrink-0 text-slate-400">{formatDateTime(item.at)}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              ) : null}
+                </div>
+              </details>
             </div>
 
-            {/* Archive & Delete Footer */}
-            <footer className="flex items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 p-4">
+            <footer className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 p-4">
               <button
                 type="button"
                 disabled={isPending}
@@ -1410,16 +1249,7 @@ export function LeadsBoard({ leads, demo = false, nowIso }: { leads: SerializedL
                 className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 disabled:opacity-50"
               >
                 {detailLead.archived ? <ArchiveRestore className="h-4 w-4" /> : <Archive className="h-4 w-4" />}
-                {detailLead.archived ? "Restore from Archive" : "Archive Lead"}
-              </button>
-              <button
-                type="button"
-                disabled={isPending}
-                onClick={() => requestDelete([detailLead])}
-                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-red-200 bg-red-50 px-3.5 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
-              >
-                <Trash2 className="h-4 w-4" />
-                Delete Permanently
+                {detailLead.archived ? "Restore from archive" : "Archive lead"}
               </button>
             </footer>
           </div>
