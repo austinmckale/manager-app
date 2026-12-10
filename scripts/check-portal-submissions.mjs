@@ -1,11 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import vm from 'node:vm';
 import ts from 'typescript';
 
-const require = createRequire(import.meta.url);
 function load(file) {
   const exports = {};
   const code = ts.transpileModule(readFileSync(new URL(`../${file}`, import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText;
@@ -14,10 +12,11 @@ function load(file) {
 }
 const source = (file) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
 
-test('portal submission status stays received or voice processing', () => {
+test('portal distinguishes a failed transcription from an upload still processing', () => {
   const { portalSubmissionStatus } = load('src/lib/portal-submission.ts');
   assert.equal(portalSubmissionStatus({ voicePending: false }), 'Received');
   assert.equal(portalSubmissionStatus({ voicePending: true }), 'Processing your voice note');
+  assert.equal(portalSubmissionStatus({ voicePending: false, voiceFailed: true }), 'Voice note needs attention');
   const shown = [portalSubmissionStatus({ voicePending: false }), portalSubmissionStatus({ voicePending: true })].join(' ');
   for (const word of ['draft', 'caption', 'publish', 'Ready to post', 'Content ready']) assert.equal(shown.includes(word), false);
 });

@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { clientPortalUser, ensurePortalUpload, readClientMembership } from "@/lib/client-portal";
 import { CrewPhotoIntake } from "@/components/crew-photo-intake";
+import { recentIntakeLocations } from "@/lib/intake-history";
 import { CrewInstallHelp } from "@/components/crew-install-help";
 
 export const dynamic = "force-dynamic";
@@ -16,6 +17,6 @@ export default async function ClientPortalPage() {
   if (!user) redirect("/login");
   const membership = await readClientMembership(user.email);
   if (!membership) return <main className="mx-auto max-w-lg p-6"><h1 className="text-2xl font-semibold">Your RHI Photos portal</h1><p className="mt-3">Your account is signed in. Ask Austin to connect or renew your project access.</p><CrewInstallHelp /></main>;
-  const upload = await ensurePortalUpload(membership);
-  return <><div className="mx-auto flex max-w-lg items-center justify-between bg-[#faf8f4] px-5 pt-4 text-xs text-slate-600"><span>Ryan’s portal</span><form method="post" action="/auth/signout"><button className="underline">Switch account</button></form></div><CrewPhotoIntake token={upload.token} packs={[]} draftKey={membership.id} jobsHref="/portal/jobs" showReports={false} /></>;
+  const [upload, recentJobs] = await Promise.all([ensurePortalUpload(membership), recentIntakeLocations(membership)]);
+  return <><div className="mx-auto flex max-w-lg items-center justify-between bg-[#faf8f4] px-5 pt-4 text-xs text-slate-600"><span>Ryan’s portal</span><form method="post" action="/auth/signout"><button className="underline">Switch account</button></form></div><CrewPhotoIntake token={upload.token} packs={[]} draftKey={membership.id} jobsHref="/portal/jobs" recentJobs={recentJobs} showReports={false} /></>;
 }

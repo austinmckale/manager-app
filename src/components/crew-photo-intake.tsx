@@ -8,13 +8,8 @@ import { CrewInstallHelp } from "@/components/crew-install-help";
 import Link from "next/link";
 import { CrewVoiceRecorder, type CrewVoiceNote } from "@/components/crew-voice-note";
 
-const photoGroups = [
-  { value: "", label: "Not sure" },
-  { value: "BEFORE", label: "Before" },
-  { value: "DURING", label: "In progress" },
-  { value: "AFTER", label: "After" },
-] as const;
-type PhotoStage = (typeof photoGroups)[number]["value"];
+import { photoGroups, type PhotoStage } from "@/lib/portal-submission";
+
 type Photo = { id: string; fileName: string; dataUrl: string; stage?: PhotoStage };
 type Draft = {
   submissionId: string;
@@ -33,7 +28,7 @@ async function dataUrl(file: File) {
   return new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = reject; reader.readAsDataURL(file); });
 }
 
-export function CrewPhotoIntake({ token, preview = false, packs = [], jobsHref, reportsHref, packBase, draftKey, showReports = true }: { token: string; preview?: boolean; packs?: { id: string; name: string }[]; jobsHref?: string; reportsHref?: string; packBase?: string; draftKey?: string; showReports?: boolean }) {
+export function CrewPhotoIntake({ token, preview = false, packs = [], jobsHref, reportsHref, packBase, draftKey, recentJobs = [], showReports = true }: { token: string; preview?: boolean; packs?: { id: string; name: string }[]; jobsHref?: string; reportsHref?: string; packBase?: string; draftKey?: string; recentJobs?: string[]; showReports?: boolean }) {
   const key = draftKey || token.split(".")[0];
   const [draft, setDraft] = useState<Draft>({ submissionId: "", location: "", description: "", stage: "", photos: [] });
   const [loaded, setLoaded] = useState(false);
@@ -41,7 +36,7 @@ export function CrewPhotoIntake({ token, preview = false, packs = [], jobsHref, 
   const [recordingVoice, setRecordingVoice] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const [sent, setSent] = useState(0);
+  const [receiptId, setReceiptId] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
   const draftRef = useRef(draft);
@@ -71,7 +66,7 @@ export function CrewPhotoIntake({ token, preview = false, packs = [], jobsHref, 
   async function add(files: FileList | null) {
     if (!files?.length || busy || !loaded) return;
     if ((draftRef.current.photosSent ?? 0) + draftRef.current.photos.length + files.length > 12) { setError("Send up to 12 photos at a time, then add another batch."); return; }
-    setBusy(true); setError(""); setSent(0);
+    setBusy(true); setError(""); setReceiptId(null);
     const stage = draftRef.current.stage;
     const failed: string[] = [];
     try {
@@ -116,14 +111,13 @@ export function CrewPhotoIntake({ token, preview = false, packs = [], jobsHref, 
         const result = await response.json().catch(() => ({}));
         if (!response.ok || !result.ok) throw new Error(result.error || "The photo could not be sent. Please retry.");
         successful += 1;
-        setSent(successful);
         await save({ ...draftRef.current, photosSent: successful, photos: draftRef.current.photos.filter((item) => item.id !== photo.id) });
       }
-      setSent(successful);
       if (draftRef.current.voice) {
         setMessage(`${successful} of ${total} photos received. Your voice note still needs sending.`);
       } else {
         const voiceSent = draftRef.current.voiceSent;
+        setReceiptId(batch.submissionId);
         await save(emptyDraft());
         setMessage(`${total} photo${total === 1 ? "" : "s"}${voiceSent ? " and your voice note" : ""} received for review.`);
       }
@@ -137,6 +131,8 @@ export function CrewPhotoIntake({ token, preview = false, packs = [], jobsHref, 
     }
   }
   const canSend = draft.photos.length > 0 || Boolean(draft.photosSent);
+  const receivedId = draft.photosSent ? draft.submissionId : receiptId;
+  const historyHref = jobsHref ?? `/send-photos/${encodeURIComponent(token)}/jobs`;
   const pendingMessage = draft.photosSent ? `${draft.photosSent} received · ${draft.photos.length} remaining` : "";
   return <main className="mx-auto min-h-dvh max-w-lg bg-[#faf8f4] px-5 py-7 text-slate-900">
     <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#b4411b]">RHI Pros</p>
@@ -147,6 +143,33 @@ export function CrewPhotoIntake({ token, preview = false, packs = [], jobsHref, 
     {showReports ? <Link href={reportsHref ?? `/send-photos/${encodeURIComponent(token)}/reports`} className="ml-5 mt-4 inline-block text-sm font-semibold text-[#b4411b] underline underline-offset-4">Reports</Link> : null}
     {packs.length ? <section className="mt-5 rounded-2xl border border-teal-200 bg-teal-50 p-4"><h2 className="font-semibold text-teal-900">Ready to post</h2><div className="mt-3 space-y-2">{packs.map((pack) => <Link key={pack.id} href={`${packBase ?? `/send-photos/${encodeURIComponent(token)}/packs`}/${pack.id}`} className="block rounded-xl bg-white px-3 py-3 text-sm font-semibold text-teal-900 underline">{pack.name} →</Link>)}</div></section> : null}
     {preview ? <p className="mt-4 rounded-xl bg-amber-100 p-3 text-sm text-amber-900">Preview only. Your live link will send photos straight to the marketing inbox.</p> : null}
+    <section className="mt-6">
+      {recentJobs.length > 0 ? (
+        <label className="mb-3 block text-sm font-medium">
+          Recent jobs
+          <select
+            disabled={!loaded || busy || Boolean(draft.photosSent)}
+            value={recentJobs.includes(draft.location) ? draft.location : ""}
+            onChange={(event) => edit({ location: event.target.value })}
+            className="mt-2 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-base"
+          >
+            <option value="">Choose a recent job or enter one below</option>
+            {recentJobs.map((job) => <option key={job} value={job}>{job}</option>)}
+          </select>
+        </label>
+      ) : null}
+      <label className="block text-sm font-medium">
+        Job name or town <span className="font-normal text-slate-500">(optional)</span>
+        <input
+          disabled={!loaded || busy || Boolean(draft.photosSent)}
+          value={draft.location}
+          maxLength={150}
+          onChange={(event) => edit({ location: event.target.value })}
+          placeholder="Example: Pavilion in Reading"
+          className="mt-2 min-h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-base"
+        />
+      </label>
+    </section>
     <fieldset disabled={!loaded || busy} className="mt-6">
       <legend className="text-sm font-semibold">Add photos as</legend>
       <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -215,10 +238,13 @@ export function CrewPhotoIntake({ token, preview = false, packs = [], jobsHref, 
       <textarea id="crew-job-notes" aria-describedby="crew-job-notes-help" disabled={!loaded || busy || recordingVoice} value={draft.description} maxLength={2000} onChange={(e) => edit({ description: e.target.value })} placeholder="Example: Finished a pavilion in Reading. Wood ceiling and recessed lights. Fix any names or details here." rows={5} className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-base disabled:opacity-50" />
       <p className="mt-1 text-xs text-slate-500">Saved with your photos. You can come back and edit before sending.</p>
     </CrewVoiceRecorder>
-    <label className="mt-6 block text-sm font-medium">Where is the job? <span className="font-normal text-slate-500">(optional)</span><input disabled={!loaded || busy} value={draft.location} maxLength={150} onChange={(e) => edit({ location: e.target.value })} placeholder="Town or a job name you both know" className="mt-2 w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-base" /></label>
     <button onClick={() => void send()} disabled={!loaded || busy || recordingVoice || !canSend} className="mt-6 w-full rounded-2xl bg-[#b4411b] px-4 py-4 text-lg font-semibold text-white disabled:opacity-40">{busy ? "Please wait…" : !draft.photos.length && draft.photosSent ? (draft.voice ? "Retry voice note" : "Finish upload") : `Send${draft.photos.length ? ` ${draft.photos.length} photo${draft.photos.length === 1 ? "" : "s"}` : " photos"}${draft.voice ? " + voice note" : ""}`}</button>
     <p role="status" aria-live="polite" className="mt-4 text-sm font-medium text-teal-800">{message || pendingMessage || (loaded ? "Ready when you are." : "Opening your saved draft…")}</p>
-    {sent > 0 && !draft.photos.length && !draft.voice ? <p className="mt-2 rounded-xl bg-teal-50 p-3 text-sm text-teal-900">Received for review. Nothing is posted publicly from this screen.</p> : null}
+    {receivedId && !preview ? (
+      <Link href={`${historyHref}/${receivedId}`} className="mt-2 inline-block rounded-xl bg-teal-50 p-3 text-sm font-semibold text-teal-900 underline underline-offset-4">
+        View photos received
+      </Link>
+    ) : null}
     {error ? <p role="alert" className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-800">{error}</p> : null}
     <p className="mt-5 text-xs text-slate-500">Keep this screen open while sending. Unsent drafts are saved on this device when storage is available. Keep your original photos.</p>
   </main>;

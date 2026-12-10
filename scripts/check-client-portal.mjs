@@ -137,6 +137,12 @@ test('account history keeps both invitations while a shared link still expires',
   assert.equal(batches.find((batch) => batch.id === firstSubmission).photos[0].id, 'photo-old');
   assert.equal(queries[0].where.orgId, 'org');
   assert.equal(queries[0].where.jobId, 'job');
+  const recent = await history.recentIntakeLocations({ orgId: 'org', jobId: 'job', historyInviteIds: [oldInvite, renewedInvite] });
+  assert.equal(recent.slice().sort().join(','), 'Reading,Wyomissing');
+  assert.equal(queries.at(-1).where.orgId, 'org');
+  assert.equal(queries.at(-1).where.jobId, 'job');
+  assert.equal(queries.at(-1).where.action, 'field.photo.received');
+  assert.equal(queries.at(-1).where.OR.map((item) => item.metadata.equals).join(','), [oldInvite, renewedInvite].join(','));
   const links = load('src/lib/field-intake.ts', {
     'node:crypto': require('node:crypto'), zod: require('zod'), '@/lib/auth': {}, '@/lib/permissions': { canManageOrg: () => false },
     '@/lib/prisma': { prisma: { activityLog: { findFirst: async (query) => {
