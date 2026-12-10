@@ -14,7 +14,7 @@ export default async function PortalJobPage({ params }: { params: Promise<{ subm
   const membership = await readClientMembership(user.email);
   if (!membership) notFound();
   const { submissionId } = await params;
-  const batch = (await intakeHistoryForInvites(membership)).find((item) => item.id === submissionId);
+  const batch = (await intakeHistoryForInvites(membership, submissionId)).find((item) => item.id === submissionId);
   if (!batch) notFound();
   const photoCount = batch.photos.length;
   return (

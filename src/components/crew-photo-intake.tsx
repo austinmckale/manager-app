@@ -34,6 +34,7 @@ export function CrewPhotoIntake({ token, preview = false, packs = [], jobsHref, 
   const [loaded, setLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [recordingVoice, setRecordingVoice] = useState(false);
+  const [showPhotoStages, setShowPhotoStages] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [receiptId, setReceiptId] = useState<string | null>(null);
@@ -74,7 +75,8 @@ export function CrewPhotoIntake({ token, preview = false, packs = [], jobsHref, 
         try {
           setMessage(`Preparing ${original.name}…`);
           const photo = await preparePhoto(original);
-          await save({ ...draftRef.current, photos: [...draftRef.current.photos, { id: crypto.randomUUID(), fileName: photo.name, dataUrl: await dataUrl(photo), stage }] });
+          const encoded = await dataUrl(photo);
+          await save({ ...draftRef.current, photos: [...draftRef.current.photos, { id: crypto.randomUUID(), fileName: photo.name, dataUrl: encoded, stage }] });
         } catch { failed.push(original.name); }
       }
       setMessage(`${draftRef.current.photos.length} photo${draftRef.current.photos.length === 1 ? "" : "s"} ready to send.`);
@@ -137,13 +139,94 @@ export function CrewPhotoIntake({ token, preview = false, packs = [], jobsHref, 
   return <main className="mx-auto min-h-dvh max-w-lg bg-[#faf8f4] px-5 py-7 text-slate-900">
     <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#b4411b]">RHI Pros</p>
     <h1 className="mt-3 text-3xl font-semibold tracking-tight">Send job photos.</h1>
-    <p className="mt-2 text-sm text-slate-600">Add photos and a quick note. We’ll take it from here.</p>
+    <p className="mt-2 text-sm text-slate-600">Choose photos or take new ones, then tap Send.</p>
     <CrewInstallHelp />
     {!preview ? <Link href={jobsHref ?? `/send-photos/${encodeURIComponent(token)}/jobs`} className="ml-5 mt-4 inline-block text-sm font-semibold text-[#b4411b] underline underline-offset-4">My uploads</Link> : <Link href="/send-photos/preview/jobs" className="ml-5 mt-4 inline-block text-sm font-semibold text-[#b4411b] underline underline-offset-4">My uploads</Link>}
     {showReports ? <Link href={reportsHref ?? `/send-photos/${encodeURIComponent(token)}/reports`} className="ml-5 mt-4 inline-block text-sm font-semibold text-[#b4411b] underline underline-offset-4">Reports</Link> : null}
     {packs.length ? <section className="mt-5 rounded-2xl border border-teal-200 bg-teal-50 p-4"><h2 className="font-semibold text-teal-900">Ready to post</h2><div className="mt-3 space-y-2">{packs.map((pack) => <Link key={pack.id} href={`${packBase ?? `/send-photos/${encodeURIComponent(token)}/packs`}/${pack.id}`} className="block rounded-xl bg-white px-3 py-3 text-sm font-semibold text-teal-900 underline">{pack.name} →</Link>)}</div></section> : null}
     {preview ? <p className="mt-4 rounded-xl bg-amber-100 p-3 text-sm text-amber-900">Preview only. Your live link will send photos straight to the marketing inbox.</p> : null}
-    <section className="mt-6">
+    <div className="mt-5 grid grid-cols-2 gap-3">
+      <button disabled={!loaded || busy} onClick={() => fileInput.current?.click()} className="rounded-2xl bg-[#b4411b] px-3 py-5 text-base font-semibold text-white disabled:opacity-50">Choose photos</button>
+      <button disabled={!loaded || busy} onClick={() => cameraInput.current?.click()} className="rounded-2xl border-2 border-[#b4411b] bg-white px-3 py-5 text-base font-semibold text-[#b4411b] disabled:opacity-50">Take a photo</button>
+      <input aria-label="Choose photos from your phone" ref={fileInput} type="file" accept="image/*" multiple className="hidden" onChange={(e) => { void add(e.target.files).catch(() => setError("Could not prepare the photos. Keep your originals and try again.")); e.currentTarget.value = ""; }} />
+      <input aria-label="Take a job photo" ref={cameraInput} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => { void add(e.target.files).catch(() => setError("Could not prepare this photo. Keep the original and try again.")); e.currentTarget.value = ""; }} />
+    </div>
+    <button
+      type="button"
+      aria-expanded={showPhotoStages}
+      aria-controls="photo-stage-picker"
+      onClick={() => setShowPhotoStages(!showPhotoStages)}
+      className="mt-2 min-h-11 text-sm font-medium text-[#9c3514] underline underline-offset-4"
+    >
+      Label photos (optional)
+    </button>
+    <fieldset id="photo-stage-picker" disabled={!loaded || busy} hidden={!showPhotoStages} className="mt-2">
+      <legend className="text-sm font-semibold">Add photos as</legend>
+      <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {photoGroups.map((group) => (
+          <label key={group.value} className="relative">
+            <input
+              className="peer sr-only"
+              type="radio"
+              name="new-photo-stage"
+              checked={draft.stage === group.value}
+              onChange={() => edit({ stage: group.value })}
+            />
+            <span className="flex min-h-11 cursor-pointer items-center justify-center rounded-xl border border-slate-300 bg-white px-2 text-center text-sm peer-checked:border-[#b4411b] peer-checked:bg-orange-50 peer-checked:font-semibold peer-checked:text-[#9c3514] peer-focus-visible:outline peer-focus-visible:outline-2 peer-disabled:opacity-50">
+              {group.label}
+            </span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+    {photoGroups.map((group) => {
+      const photos = draft.photos.filter((photo) => (photo.stage ?? "") === group.value);
+      if (!photos.length) return null;
+      return (
+        <section key={group.value} className="mt-5">
+          <h2 className="text-sm font-semibold">{group.label} · {photos.length}</h2>
+          <ul className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+            {photos.map((photo) => (
+              <li key={photo.id} className="relative min-w-0">
+                <img src={photo.dataUrl} alt={photo.fileName} className="aspect-square w-full rounded-xl object-cover" />
+                <button
+                  type="button"
+                  aria-label={`Remove ${photo.fileName}`}
+                  disabled={busy}
+                  onClick={() => edit({ photos: draftRef.current.photos.filter((item) => item.id !== photo.id) })}
+                  className="absolute right-1 top-1 grid size-11 place-items-center rounded-full bg-white/95 shadow"
+                >
+                  <span aria-hidden="true">×</span>
+                </button>
+                {showPhotoStages ? <select
+                  aria-label={`Stage for ${photo.fileName}`}
+                  disabled={busy}
+                  value={photo.stage ?? ""}
+                  onChange={(event) => {
+                    const stage = photoGroups.find((option) => option.value === event.target.value)?.value ?? "";
+                    edit({ photos: draftRef.current.photos.map((item) => item.id === photo.id ? { ...item, stage } : item) });
+                  }}
+                  className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-2 text-base"
+                >
+                  {photoGroups.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </select> : null}
+              </li>
+            ))}
+          </ul>
+        </section>
+      );
+    })}
+    <button onClick={() => void send()} disabled={!loaded || busy || recordingVoice || !canSend} className="mt-6 w-full rounded-2xl bg-[#b4411b] px-4 py-4 text-lg font-semibold text-white disabled:opacity-40">{busy ? "Please wait…" : !draft.photos.length && draft.photosSent ? (draft.voice ? "Retry voice note" : "Finish upload") : `Send${draft.photos.length ? ` ${draft.photos.length} photo${draft.photos.length === 1 ? "" : "s"}` : " photos"}${draft.voice ? " + voice note" : ""}`}</button>
+    <p role="status" aria-live="polite" className="mt-4 text-sm font-medium text-teal-800">{message || pendingMessage || (loaded ? "Ready when you are." : "Opening your saved draft…")}</p>
+    {receivedId && !preview ? (
+      <Link href={`${historyHref}/${receivedId}`} className="mt-2 inline-block rounded-xl bg-teal-50 p-3 text-sm font-semibold text-teal-900 underline underline-offset-4">
+        View photos received
+      </Link>
+    ) : null}
+    {error ? <p role="alert" className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-800">{error}</p> : null}
+    <details className="mt-4 rounded-xl border border-slate-200 bg-white px-3 pb-2">
+      <summary className="cursor-pointer py-3 text-sm font-medium">Add a job name, note, or voice recording</summary>
+    <section className="mt-3">
       {recentJobs.length > 0 ? (
         <label className="mb-3 block text-sm font-medium">
           Recent jobs
@@ -170,82 +253,13 @@ export function CrewPhotoIntake({ token, preview = false, packs = [], jobsHref, 
         />
       </label>
     </section>
-    <fieldset disabled={!loaded || busy} className="mt-6">
-      <legend className="text-sm font-semibold">Add photos as</legend>
-      <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {photoGroups.map((group) => (
-          <label key={group.value} className="relative">
-            <input
-              className="peer sr-only"
-              type="radio"
-              name="new-photo-stage"
-              checked={draft.stage === group.value}
-              onChange={() => edit({ stage: group.value })}
-            />
-            <span className="flex min-h-11 cursor-pointer items-center justify-center rounded-xl border border-slate-300 bg-white px-2 text-center text-sm peer-checked:border-[#b4411b] peer-checked:bg-orange-50 peer-checked:font-semibold peer-checked:text-[#9c3514] peer-focus-visible:outline peer-focus-visible:outline-2 peer-disabled:opacity-50">
-              {group.label}
-            </span>
-          </label>
-        ))}
-      </div>
-    </fieldset>
-    <div className="mt-3 grid grid-cols-2 gap-3">
-      <button disabled={!loaded || busy} onClick={() => fileInput.current?.click()} className="rounded-2xl bg-[#b4411b] px-3 py-5 text-base font-semibold text-white disabled:opacity-50">Choose photos</button>
-      <button disabled={!loaded || busy} onClick={() => cameraInput.current?.click()} className="rounded-2xl border-2 border-[#b4411b] bg-white px-3 py-5 text-base font-semibold text-[#b4411b] disabled:opacity-50">Take a photo</button>
-      <input aria-label="Choose photos from your phone" ref={fileInput} type="file" accept="image/*" multiple className="hidden" onChange={(e) => { void add(e.target.files).catch(() => setError("Could not prepare the photos. Keep your originals and try again.")); e.currentTarget.value = ""; }} />
-      <input aria-label="Take a job photo" ref={cameraInput} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => { void add(e.target.files).catch(() => setError("Could not prepare this photo. Keep the original and try again.")); e.currentTarget.value = ""; }} />
-    </div>
-    {photoGroups.map((group) => {
-      const photos = draft.photos.filter((photo) => (photo.stage ?? "") === group.value);
-      if (!photos.length) return null;
-      return (
-        <section key={group.value} className="mt-5">
-          <h2 className="text-sm font-semibold">{group.label} · {photos.length}</h2>
-          <ul className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
-            {photos.map((photo) => (
-              <li key={photo.id} className="relative min-w-0">
-                <img src={photo.dataUrl} alt={photo.fileName} className="aspect-square w-full rounded-xl object-cover" />
-                <button
-                  type="button"
-                  aria-label={`Remove ${photo.fileName}`}
-                  disabled={busy}
-                  onClick={() => edit({ photos: draftRef.current.photos.filter((item) => item.id !== photo.id) })}
-                  className="absolute right-1 top-1 grid size-11 place-items-center rounded-full bg-white/95 shadow"
-                >
-                  <span aria-hidden="true">×</span>
-                </button>
-                <select
-                  aria-label={`Stage for ${photo.fileName}`}
-                  disabled={busy}
-                  value={photo.stage ?? ""}
-                  onChange={(event) => {
-                    const stage = photoGroups.find((option) => option.value === event.target.value)?.value ?? "";
-                    edit({ photos: draftRef.current.photos.map((item) => item.id === photo.id ? { ...item, stage } : item) });
-                  }}
-                  className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-2 text-base"
-                >
-                  {photoGroups.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                </select>
-              </li>
-            ))}
-          </ul>
-        </section>
-      );
-    })}
     <CrewVoiceRecorder value={draft.voice} disabled={!loaded || busy || Boolean(draft.voiceSent)} onRecordingChange={setRecordingVoice} onChange={(voice) => void save({ ...draftRef.current, voice }).catch(() => setError("Could not save this recording. Keep this page open and try again."))}>
       <label htmlFor="crew-job-notes" className="mt-4 block text-sm font-medium">Job notes — talk or type <span className="font-normal text-slate-500">(optional)</span></label>
       <p id="crew-job-notes-help" className="mt-1 text-sm text-slate-600">Tap this box, then the microphone on your iPhone’s keyboard. Your words appear here so you can edit them before sending. Stop any voice recording first.</p>
       <textarea id="crew-job-notes" aria-describedby="crew-job-notes-help" disabled={!loaded || busy || recordingVoice} value={draft.description} maxLength={2000} onChange={(e) => edit({ description: e.target.value })} placeholder="Example: Finished a pavilion in Reading. Wood ceiling and recessed lights. Fix any names or details here." rows={5} className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-base disabled:opacity-50" />
       <p className="mt-1 text-xs text-slate-500">Saved with your photos. You can come back and edit before sending.</p>
     </CrewVoiceRecorder>
-    <button onClick={() => void send()} disabled={!loaded || busy || recordingVoice || !canSend} className="mt-6 w-full rounded-2xl bg-[#b4411b] px-4 py-4 text-lg font-semibold text-white disabled:opacity-40">{busy ? "Please wait…" : !draft.photos.length && draft.photosSent ? (draft.voice ? "Retry voice note" : "Finish upload") : `Send${draft.photos.length ? ` ${draft.photos.length} photo${draft.photos.length === 1 ? "" : "s"}` : " photos"}${draft.voice ? " + voice note" : ""}`}</button>
-    <p role="status" aria-live="polite" className="mt-4 text-sm font-medium text-teal-800">{message || pendingMessage || (loaded ? "Ready when you are." : "Opening your saved draft…")}</p>
-    {receivedId && !preview ? (
-      <Link href={`${historyHref}/${receivedId}`} className="mt-2 inline-block rounded-xl bg-teal-50 p-3 text-sm font-semibold text-teal-900 underline underline-offset-4">
-        View photos received
-      </Link>
-    ) : null}
-    {error ? <p role="alert" className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-800">{error}</p> : null}
+    </details>
     <p className="mt-5 text-xs text-slate-500">Keep this screen open while sending. Unsent drafts are saved on this device when storage is available. Keep your original photos.</p>
   </main>;
 }

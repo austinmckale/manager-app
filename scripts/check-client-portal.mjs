@@ -137,6 +137,11 @@ test('account history keeps both invitations while a shared link still expires',
   assert.equal(batches.find((batch) => batch.id === firstSubmission).photos[0].id, 'photo-old');
   assert.equal(queries[0].where.orgId, 'org');
   assert.equal(queries[0].where.jobId, 'job');
+  const queryStart = queries.length;
+  await history.intakeHistoryForInvites({ orgId: 'org', jobId: 'job', historyInviteIds: [oldInvite, renewedInvite] }, secondSubmission);
+  assert.equal(queries[queryStart].where.metadata.equals, secondSubmission);
+  assert.equal(queries[queryStart + 1].where.tags.has, `submission:${secondSubmission}`);
+  assert.equal(queries[queryStart + 1].where.OR.length, 2);
   const recent = await history.recentIntakeLocations({ orgId: 'org', jobId: 'job', historyInviteIds: [oldInvite, renewedInvite] });
   assert.equal(recent.slice().sort().join(','), 'Reading,Wyomissing');
   assert.equal(queries.at(-1).where.orgId, 'org');

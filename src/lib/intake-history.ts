@@ -63,13 +63,13 @@ export async function recentIntakeLocations(scope: { orgId: string; jobId: strin
   return [...recent.values()];
 }
 
-export async function intakeHistoryForInvites(scope: { orgId: string; jobId: string; historyInviteIds: string[] }) {
+export async function intakeHistoryForInvites(scope: { orgId: string; jobId: string; historyInviteIds: string[] }, submissionId?: string) {
   const inviteIds = [...new Set(scope.historyInviteIds.filter((id) => z.string().uuid().safeParse(id).success))];
-  if (!inviteIds.length) return [];
+  if (!inviteIds.length || (submissionId !== undefined && !z.string().uuid().safeParse(submissionId).success)) return [];
   const allowed = new Set(inviteIds);
   const [records, photos] = await Promise.all([
-    prisma.activityLog.findMany({ where: { orgId: scope.orgId, jobId: scope.jobId, action: { in: [PHOTO_RECEIVED, AUDIO_RECEIVED, INTAKE_PACK] } }, orderBy: { createdAt: "asc" }, take: 1000 }),
-    prisma.fileAsset.findMany({ where: { jobId: scope.jobId, job: { orgId: scope.orgId }, type: "PHOTO", OR: inviteIds.map((id) => ({ tags: { has: `intake:${id}` } })) }, select: { id: true, fileName: true, storageKey: true, mimeType: true, stage: true, tags: true }, take: 300 }),
+    prisma.activityLog.findMany({ where: { orgId: scope.orgId, jobId: scope.jobId, action: { in: [PHOTO_RECEIVED, AUDIO_RECEIVED, INTAKE_PACK] }, ...(submissionId ? { metadata: { path: ["submissionId"], equals: submissionId } } : {}) }, orderBy: { createdAt: "asc" }, take: 1000 }),
+    prisma.fileAsset.findMany({ where: { jobId: scope.jobId, job: { orgId: scope.orgId }, type: "PHOTO", OR: inviteIds.map((id) => ({ tags: { has: `intake:${id}` } })), ...(submissionId ? { tags: { has: `submission:${submissionId}` } } : {}) }, select: { id: true, fileName: true, storageKey: true, mimeType: true, stage: true, tags: true }, take: 300 }),
   ]);
   const owned = records.filter((record) => {
     const inviteId = (record.metadata as { inviteId?: string } | null)?.inviteId;
