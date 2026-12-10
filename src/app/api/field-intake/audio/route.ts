@@ -5,6 +5,8 @@ import { resolveUploadInvite } from "@/lib/field-intake";
 import { AUDIO_RECEIVED, audioNoteSchema, decodeAudioNote } from "@/lib/intake-audio";
 import { isDemoMode } from "@/lib/demo";
 
+export const maxDuration = 60;
+
 export async function POST(request: Request) {
   if (isDemoMode()) return NextResponse.json({ error: "Preview only. Use the live upload link." }, { status: 409 });
   const origin = request.headers.get("origin");
@@ -32,6 +34,20 @@ export async function POST(request: Request) {
     catch (error) {
       if (!(typeof error === "object" && error && "code" in error && error.code === "P2002")) throw error;
       if (!matchesSubmission(await prisma.activityLog.findUnique({ where: { id: body.id } }))) return NextResponse.json({ error: "Please record a new note." }, { status: 409 });
+      return NextResponse.json({ ok: true, status: "queued" });
+    }
+    if (typeof process !== "undefined" && Boolean(process.env?.GEMINI_API_KEY?.trim())) {
+      try {
+        const nextServer = await import("next/server");
+        if (typeof nextServer.after === "function") {
+          nextServer.after(async () => {
+            const { transcribeAudioRow } = await import("@/lib/cloud-ai/runner");
+            await transcribeAudioRow(invite.orgId, body.id).catch(() => undefined);
+          });
+        }
+      } catch {
+        // Recording stays queued safely in ActivityLog if background scheduling is unavailable.
+      }
     }
     return NextResponse.json({ ok: true, status: "queued" });
   } catch { return NextResponse.json({ error: "Could not send the recording. Keep this page open and retry." }, { status: 503 }); }

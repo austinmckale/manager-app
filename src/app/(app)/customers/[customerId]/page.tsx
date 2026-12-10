@@ -63,13 +63,22 @@ export default async function CustomerDetailPage({
       const firstString = raw.find((value) => typeof value === "string" && value.trim().length > 0);
       if (typeof firstString === "string") return firstString;
       const firstObj = raw.find(
-        (value) => value && typeof value === "object" && "address" in (value as Record<string, unknown>),
-      ) as { address?: unknown } | undefined;
-      if (firstObj && typeof firstObj.address === "string" && firstObj.address.trim()) return firstObj.address;
+        (value) =>
+          value &&
+          typeof value === "object" &&
+          ("value" in (value as Record<string, unknown>) || "address" in (value as Record<string, unknown>)),
+      ) as { value?: unknown; address?: unknown } | undefined;
+      const resolved = typeof firstObj?.value === "string" && firstObj.value.trim()
+        ? firstObj.value
+        : typeof firstObj?.address === "string" && firstObj.address.trim()
+          ? firstObj.address
+          : null;
+      if (resolved) return resolved;
       return null;
     }
-    if (typeof raw === "object" && "address" in (raw as Record<string, unknown>)) {
-      const addr = (raw as { address?: unknown }).address;
+    if (typeof raw === "object") {
+      const obj = raw as { value?: unknown; address?: unknown };
+      const addr = typeof obj.value === "string" && obj.value.trim() ? obj.value : obj.address;
       if (typeof addr === "string" && addr.trim()) return addr;
     }
     return null;

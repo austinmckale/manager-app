@@ -6,13 +6,40 @@ import { deliveryId } from "@/lib/intake-delivery";
 export const OWNER_ALERT = "marketing.owner.alert";
 const HEALTH = "marketing.worker.health";
 const kinds = z.enum(["received", "ready", "worker_failed", "worker_recovered", "test"]);
-const alertSchema = z.object({ kind: kinds, status: z.enum(["pending", "sending", "sent", "failed"]), attempts: z.number().int().nonnegative(), nextAttemptAt: z.string().nullable().optional(), claimedAt: z.string().optional(), providerMessageId: z.string().optional(), submissionId: z.string().uuid().optional(), draftId: z.string().uuid().optional() });
+const alertSchema = z.object({
+  kind: kinds,
+  status: z.enum(["pending", "sending", "sent", "failed"]),
+  attempts: z.number().int().nonnegative(),
+  nextAttemptAt: z.string().nullable().optional(),
+  claimedAt: z.string().optional(),
+  providerMessageId: z.string().optional(),
+  submissionId: z.string().uuid().optional(),
+  draftId: z.string().uuid().optional(),
+  place: z.string().max(40).optional(),
+  photoCount: z.number().int().min(1).max(24).optional(),
+  hasVoice: z.boolean().optional(),
+});
 type Kind = z.infer<typeof kinds>;
-type AlertTarget = { submissionId?: string | null; draftId?: string | null };
+type AlertTarget = { submissionId?: string | null; draftId?: string | null; place?: string | null; photoCount?: number | null; hasVoice?: boolean | null };
 const appOrigin = "https://app.rhipros.com";
 function knownId(value: string | null | undefined) {
   const parsed = z.string().uuid().safeParse(value);
   return parsed.success ? parsed.data : undefined;
+}
+/**
+ * Only a vetted "Town, ST" public location (never a free-text customer name, street address,
+ * digit, email, URL, or test marker) may appear in Discord owner alerts.
+ */
+export function safePlaceLabel(value: string | null | undefined): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.replace(/\s+/g, " ").trim();
+  if (!trimmed || trimmed.length > 40) return undefined;
+  if (/\d|@|https?:|\/|\\|\bTEST\b/i.test(trimmed)) return undefined;
+  if (!/^[A-Za-z][A-Za-z .'-]{1,33},\s*[A-Z]{2}$/.test(trimmed)) return undefined;
+  return trimmed;
+}
+function safePhotoCount(value: number | null | undefined): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 24 ? value : undefined;
 }
 function idFor(orgId: string, key: string) {
   const hex = createHash("sha256").update(`rhi-owner-alert:${orgId}:${key}`).digest("hex");
@@ -37,6 +64,9 @@ export function alertMessage(kind: Kind, target?: AlertTarget) {
   };
   const draftId = knownId(target?.draftId);
   const submissionId = knownId(target?.submissionId);
+  const place = safePlaceLabel(target?.place);
+  const photoCount = safePhotoCount(target?.photoCount);
+  const hasVoice = target?.hasVoice === true;
   let href = `${appOrigin}/${kind === "ready" ? "marketing/saved" : kind === "received" ? "marketing" : "marketing/delivery"}`;
   if (kind === "ready" && draftId) href = `${appOrigin}/marketing/review/${draftId}`;
   else if ((kind === "received" || kind === "ready") && submissionId) {
@@ -44,12 +74,27 @@ export function alertMessage(kind: Kind, target?: AlertTarget) {
     url.searchParams.set("open", submissionId);
     href = url.toString();
   }
-  return `RHI Pros — ${lines[kind]}\n${href}`;
+  const summaryParts = [
+    place,
+    photoCount ? `${photoCount} ${photoCount === 1 ? "photo" : "photos"}` : undefined,
+    hasVoice ? "voice note" : undefined,
+  ].filter(Boolean);
+  const prefix = summaryParts.length ? `RHI Pros — ${summaryParts.join(" · ")}: ` : "RHI Pros — ";
+  return `${prefix}${lines[kind]}\n${href}`;
 }
 function targetMetadata(target?: AlertTarget) {
   const submissionId = knownId(target?.submissionId);
   const draftId = knownId(target?.draftId);
-  return { ...(submissionId ? { submissionId } : {}), ...(draftId ? { draftId } : {}) };
+  const place = safePlaceLabel(target?.place);
+  const photoCount = safePhotoCount(target?.photoCount);
+  const hasVoice = target?.hasVoice === true ? true : undefined;
+  return {
+    ...(submissionId ? { submissionId } : {}),
+    ...(draftId ? { draftId } : {}),
+    ...(place ? { place } : {}),
+    ...(photoCount ? { photoCount } : {}),
+    ...(hasVoice ? { hasVoice } : {}),
+  };
 }
 async function enqueue(orgId: string, jobId: string | null, key: string, kind: Kind, target?: AlertTarget) {
   const id = idFor(orgId, key);
@@ -82,8 +127,12 @@ async function dispatch(orgId: string, id: string) {
     return false;
   }
 }
-export async function notifyIntakeReceived(orgId: string, jobId: string, inviteId: string, submissionId: string) {
-  const id = await enqueue(orgId, jobId, `received:${inviteId}:${submissionId}`, "received", { submissionId });
+export async function notifyIntakeReceived(orgId: string, jobId: string, inviteId: string, submissionId: string, meta?: { place?: string | null; photoCount?: number | null; hasVoice?: boolean | null }) {
+  const id = await enqueue(orgId, jobId, `received:${inviteId}:${submissionId}`, "received", { submissionId, ...meta });
+  return dispatch(orgId, id);
+}
+export async function notifyDraftReady(orgId: string, jobId: string | null, inviteId: string, submissionId: string, draftId: string, meta?: { place?: string | null; photoCount?: number | null; hasVoice?: boolean | null }) {
+  const id = await enqueue(orgId, jobId, `ready:${inviteId}:${submissionId}`, "ready", { submissionId, draftId, ...meta });
   return dispatch(orgId, id);
 }
 export async function runMarketingAlerts(orgId: string, health?: "failed" | "healthy", test = false) {

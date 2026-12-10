@@ -11,7 +11,7 @@ import { postedCopyChecks } from "@/lib/copy-checks";
 import { MarketingChatHandoff } from "@/components/marketing-chat-handoff";
 import { PostPreviews } from "@/components/post-previews/post-previews";
 
-type Props = { lockedFields?: string[]; draftId: string; jobId: string; jobName: string; originalNotes?: string; inputHash: string; initialDraft: MarketingDraft; photos: { id: string; fileName: string; url: string; description: string }[]; audio: { id: string; transcript: string; status: string }[]; review: ContentReview | null; copyFindings?: ReviewFinding[]; approvedAt: string | null; superseded: boolean; replacementDraftId?: string; voicePending: boolean; demo?: boolean };
+type Props = { cloudAi?: boolean; lockedFields?: string[]; draftId: string; jobId: string; jobName: string; originalNotes?: string; inputHash: string; initialDraft: MarketingDraft; photos: { id: string; fileName: string; url: string; description: string }[]; audio: { id: string; transcript: string; status: string }[]; review: ContentReview | null; copyFindings?: ReviewFinding[]; approvedAt: string | null; superseded: boolean; replacementDraftId?: string; voicePending: boolean; demo?: boolean };
 type ReviewPhoto = Props["photos"][number];
 
 // Buffer posts only these two captions. Ad drafts stay in the data but are not shown or checked here.
@@ -204,13 +204,23 @@ export function ContentReviewEditor(props: Props) {
   }, [props.draftId, props.inputHash]);
   async function rewrite() {
     if (props.demo || props.superseded || !unlocked.length) return;
-    setAiBusy(true); setAiReady(null); setAiStatus("Sending to the AI on your PC…");
+    setAiBusy(true); setAiReady(null); setAiStatus(props.cloudAi ? "Rewriting with Google AI Studio…" : "Sending to the AI on your PC…");
     try {
       const keptValues = Object.fromEntries([...locked].map((field) => [field, draft[field]]));
-      const response = await fetch("/api/marketing/revise", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ draftId: props.draftId, inputHash: props.inputHash, mode: "regenerate", locked: keptValues, note: ask.trim() }) });
+      const response = await fetch("/api/marketing/revise", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ draftId: props.draftId, inputHash: props.inputHash, mode: "regenerate", locked: keptValues, note: ask.trim() }), signal: AbortSignal.timeout(65000) });
       const body = await response.json().catch(() => null);
       if (!response.ok) throw new Error(body?.error || "Could not send the request.");
-      setAiStatus("Waiting for the AI on your PC…");
+      if (body?.status === "ready" && body?.proposal) {
+        setAiBusy(false);
+        applyRewrite(body.proposal as Partial<Record<PostedField, string>>, typeof body.remaining === "number" ? body.remaining : null);
+        return;
+      }
+      if (body?.status === "failed") {
+        setAiBusy(false);
+        setAiStatus(typeof body.error === "string" && body.error ? body.error : "The rewrite did not finish. Try again.");
+        return;
+      }
+      setAiStatus(props.cloudAi ? "Waiting for Google AI Studio…" : "Waiting for the AI on your PC…");
       watchRewrite(true);
     } catch (error) {
       setAiBusy(false);
@@ -225,13 +235,24 @@ export function ContentReviewEditor(props: Props) {
 
   async function act(action: "save" | "check" | "approve", withCheck = false) {
     if (props.demo) { setMessage("Preview only. Nothing was saved or checked."); return; }
-    setBusy(true); setMessage("");
+    setBusy(true); setMessage(action === "check" || withCheck ? (props.cloudAi ? "Checking with Google AI Studio…" : "") : "");
     try {
-      const response = await fetch("/api/marketing/review", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, draftId: props.draftId, inputHash: props.inputHash, ...(action === "save" ? { draft, check: withCheck, lockedFields: [...locked] } : {}), ...(action === "approve" ? { factsChecked: facts, photosCleared: permission, resolution } : {}) }) });
+      const response = await fetch("/api/marketing/review", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, draftId: props.draftId, inputHash: props.inputHash, ...(action === "save" ? { draft, check: withCheck, lockedFields: [...locked] } : {}), ...(action === "approve" ? { factsChecked: facts, photosCleared: permission, resolution } : {}) }), signal: AbortSignal.timeout(65000) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Could not save. Please retry.");
       if (action === "save") router.push(`/marketing/review/${result.draftId}`);
-      else { setMessage(action === "check" ? "The AI check is queued on your PC. You can leave this page." : "Approved. Nothing is posted until you send it to Buffer."); router.refresh(); }
+      else {
+        setMessage(
+          action === "check"
+            ? result.cloudReviewed
+              ? result.passed
+                ? "Google AI Studio check passed. Review the checkboxes below to approve."
+                : result.reviewError || "Google AI Studio finished checking. Review the findings above."
+              : "The AI check is queued on your PC. You can leave this page."
+            : "Approved. Nothing is posted until you send it to Buffer.",
+        );
+        router.refresh();
+      }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Could not complete this action.");
     } finally { setBusy(false); }

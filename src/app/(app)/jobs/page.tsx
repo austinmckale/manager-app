@@ -30,6 +30,8 @@ const statusOptions: Array<JobStatus | "ALL"> = [
 export default function JobsPage(props: {
   searchParams: Promise<{
     customerId?: string;
+    q?: string;
+    status?: string;
     joist?: string;
     imported?: string;
     updated?: string;
@@ -51,6 +53,8 @@ async function JobsPageContent({
 }: {
   searchParams: Promise<{
     customerId?: string;
+    q?: string;
+    status?: string;
     joist?: string;
     imported?: string;
     updated?: string;
@@ -87,8 +91,8 @@ async function JobsPageContent({
           orgId: auth.orgId,
           role: auth.role,
           userId: auth.userId,
-          status: "ALL",
-          q: "",
+          status: (params.status as JobStatus | "ALL" | undefined) || "ALL",
+          q: params.q ?? "",
           view: "all",
         }),
         getJobsPageAlerts({ orgId: auth.orgId, role: auth.role, userId: auth.userId }),

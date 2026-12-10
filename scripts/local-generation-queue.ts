@@ -6,7 +6,7 @@ import { generationRecordSchema } from "../src/lib/marketing-evidence";
 export const GENERATION_JOB = "marketing.generation.job";
 export const GENERATION_ERROR = "Local draft generation could not complete. The submission remains saved.";
 const jobSchema = generationRecordSchema.extend({
-  engine: z.literal("local").optional(),
+  engine: z.enum(["local", "gemini"]).optional(),
   source: z.literal("owner").optional(),
   assetIds: z.array(z.string().uuid()).min(1).max(24).optional(),
   sourceHash: z.string().regex(/^[a-f0-9]{64}$/).optional(),

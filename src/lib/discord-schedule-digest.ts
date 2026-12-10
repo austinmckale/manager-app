@@ -1,6 +1,7 @@
 import { TaskStatus } from "@prisma/client";
 import { endOfDay, format, isSameDay, setHours, setMinutes, setSeconds, startOfDay } from "date-fns";
 import { prisma } from "@/lib/prisma";
+import { getArchivedLeadIds } from "@/lib/leads";
 
 const DISCORD_MESSAGE_LIMIT = 1900;
 const OPEN_TASK_STATUSES: TaskStatus[] = [TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED];
@@ -127,10 +128,16 @@ export async function sendDiscordScheduleDigestForOrg(params: {
     },
   });
 
-  // 2. Fetch New Leads awaiting contact
+  // 2. Fetch New Leads awaiting contact (excluding archived & already job-linked)
+  const archivedLeadIds = [...(await getArchivedLeadIds(params.orgId))];
   const newLeads = await prisma.lead.findMany({
-    where: { orgId: params.orgId, stage: "NEW" },
-    orderBy: { createdAt: "desc" },
+    where: {
+      orgId: params.orgId,
+      stage: "NEW",
+      jobId: null,
+      ...(archivedLeadIds.length ? { id: { notIn: archivedLeadIds } } : {}),
+    },
+    orderBy: { createdAt: "asc" },
     take: 10,
     select: { contactName: true, serviceType: true, source: true },
   });

@@ -1,6 +1,7 @@
 /**
  * One-tap ways to answer a lead from its card. Texts and emails open on Ryan's phone with a
- * first message already written in his voice, so they go out from his own number and inbox.
+ * message already written in his voice, tailored to the lead's stage, so they go out from
+ * his own number and inbox.
  */
 
 const WAIT_ALERT_MINUTES = 120;
@@ -10,6 +11,7 @@ type LeadLike = {
   phone?: string | null;
   email?: string | null;
   serviceType?: string | null;
+  stage?: string | null;
 };
 
 const firstName = (name: string) => name.trim().split(/\s+/)[0] || "there";
@@ -19,18 +21,57 @@ const projectPhrase = (service?: string | null) => {
   return value ? `your ${value} project` : "your project";
 };
 
+export function formatDisplayPhone(phone?: string | null): string {
+  if (!phone) return "";
+  const digits = phone.replace(/\D/g, "");
+  if (digits.length === 10) {
+    return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
+  }
+  if (digits.length === 11 && digits.startsWith("1")) {
+    return `(${digits.slice(1, 4)}) ${digits.slice(4, 7)}-${digits.slice(7)}`;
+  }
+  return phone.trim();
+}
+
 export function leadTextMessage(lead: LeadLike) {
-  return `Hi ${firstName(lead.contactName)}, this is Ryan with RHI Pros. Thanks for reaching out about ${projectPhrase(lead.serviceType)}. When's a good time to talk?`;
+  const name = firstName(lead.contactName);
+  const project = projectPhrase(lead.serviceType);
+  if (lead.stage === "ESTIMATE_SENT") {
+    return `Hi ${name}, this is Ryan with RHI Pros checking in on the estimate I sent over for ${project}. Let me know if you have any questions or want to talk through any details.`;
+  }
+  if (lead.stage === "CONTACTED" || lead.stage === "SITE_VISIT_SET") {
+    return `Hi ${name}, this is Ryan with RHI Pros following up on ${project}. Let me know what day/time works best to walk through it together.`;
+  }
+  if (lead.stage === "WON") {
+    return `Hi ${name}, this is Ryan with RHI Pros checking in on ${project} to coordinate our schedule and next steps.`;
+  }
+  return `Hi ${name}, this is Ryan with RHI Pros. Thanks for reaching out about ${project}. When's a good time to talk?`;
 }
 
 export function leadEmailDraft(lead: LeadLike) {
-  const subject = `${projectPhrase(lead.serviceType).replace(/^your/, "Your")} – RHI Pros`;
+  const name = firstName(lead.contactName);
+  const project = projectPhrase(lead.serviceType);
+  const subject = `${project.replace(/^your/, "Your")} – RHI Pros`;
+  let opener = `Thanks for reaching out about ${project}. I'd like to hear a little more about what you have in mind and set up a time to see the space.`;
+  let ask = "What's the best number and time to reach you?";
+
+  if (lead.stage === "ESTIMATE_SENT") {
+    opener = `Just checking in to make sure you received the estimate for ${project}.`;
+    ask = "Happy to walk through any line items, adjust options, or answer questions whenever you're ready.";
+  } else if (lead.stage === "CONTACTED" || lead.stage === "SITE_VISIT_SET") {
+    opener = `Following up on ${project} so we can get your walkthrough on the calendar.`;
+    ask = "What days and times work best for you this week?";
+  } else if (lead.stage === "WON") {
+    opener = `Excited to get started on ${project}.`;
+    ask = "Let me know if you have any questions before we kick things off.";
+  }
+
   const body = [
-    `Hi ${firstName(lead.contactName)},`,
+    `Hi ${name},`,
     "",
-    `Thanks for reaching out about ${projectPhrase(lead.serviceType)}. I'd like to hear a little more about what you have in mind and set up a time to see the space.`,
+    opener,
     "",
-    "What's the best number and time to reach you?",
+    ask,
     "",
     "Thanks,",
     "Ryan",

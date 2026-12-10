@@ -111,7 +111,11 @@ export async function queueCaptionRevision(
     }
 
     const current = parseRevision(row.metadata);
-    if (current?.status === "running") {
+    const staleRunning =
+      current?.status === "running" &&
+      Boolean(current.requestedAt) &&
+      Date.now() - Date.parse(current.requestedAt) > 3 * 60_000;
+    if (current?.status === "running" && !staleRunning) {
       return { id, status: current.status, deduped: true, approved: false };
     }
 

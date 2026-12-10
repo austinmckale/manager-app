@@ -24,6 +24,7 @@ import { processingId, processingSettings } from "@/lib/marketing-processing";
 import { bufferSelectionId } from "@/lib/publishing/buffer";
 import { BUFFER_DELIVERY } from "@/lib/publishing/buffer-delivery";
 import { isDashboardOwnerEmail } from "@/lib/client-portal-policy";
+import { geminiModelLabel, isGeminiConfigured } from "@/lib/cloud-ai/gemini";
 
 export const dynamic = "force-dynamic";
 
@@ -142,7 +143,8 @@ export default async function MarketingPage({ searchParams }: { searchParams: Pr
     setupPromise,
     openedSubmissionId && !loadedGenerationStatus ? prisma.activityLog.findFirst({ where: { orgId: auth.orgId, action: GENERATION_ACTION, metadata: { path: ["submissionId"], equals: openedSubmissionId } }, orderBy: { createdAt: "desc" }, select: { metadata: true } }) : null,
   ]);
-  const generationSentence = generationJobSentence(loadedGenerationStatus || generationMetadataStatus(generationRow?.metadata));
+  const cloudAi = isGeminiConfigured();
+  const generationSentence = generationJobSentence(loadedGenerationStatus || generationMetadataStatus(generationRow?.metadata), cloudAi);
   const savedAssets = savedPack ? await prisma.fileAsset.findMany({ where: { id: { in: savedPack.draft.assetIds }, job: { orgId: auth.orgId } }, include: { job: { select: { id: true, jobName: true, categoryTags: true } } } }) : [];
   for (const asset of savedAssets) photos.set(asset.id, mapAsset(asset));
   const jobs = savedPack || opened ? await prisma.job.findMany({ where: { orgId: auth.orgId }, select: { id: true, jobName: true, categoryTags: true }, orderBy: { updatedAt: "desc" }, take: 250 }) : [];
@@ -151,7 +153,7 @@ export default async function MarketingPage({ searchParams }: { searchParams: Pr
   const signed = signKeys.length ? await supabaseAdmin.storage.from(process.env.SUPABASE_STORAGE_BUCKET ?? "job-assets").createSignedUrls(signKeys, 3600) : null;
   const signedUrls = new Map<string, string | undefined>((signed?.data ?? []).flatMap((item) => (item.path ? [[item.path, item.signedUrl ?? undefined] as const] : [])));
   const editorJobs = jobs.filter((job) => !job.categoryTags.includes("photo-dump"));
-  const showProcessingBanner = Boolean(opened?.status === "processing" && (!setup?.heartbeat || setup.heartbeat.state === "error"));
+  const showProcessingBanner = !cloudAi && Boolean(opened?.status === "processing" && (!setup?.heartbeat || setup.heartbeat.state === "error"));
 
   return <div className="space-y-4">
     <section className="rounded-2xl border border-slate-300 p-4">
@@ -171,7 +173,7 @@ export default async function MarketingPage({ searchParams }: { searchParams: Pr
     {savedPack ? <p role="status" className="rounded-xl bg-teal-50 p-3 text-sm text-teal-950">Reusing “{savedPack.draft.packName || savedPack.jobName}”. The saved original stays unchanged; saving creates a new version.</p> : null}
     {opened && opened.test && !showTests ? <p className="text-sm text-slate-800">This marked test upload is open. It stays out of the list until you show test uploads.</p> : null}
     {savedPack ? <MarketingJobReview jobId={savedPack.jobId} jobName={savedPack.jobName} unsorted={false} jobs={editorJobs} photos={editorPhotos(savedPack.draft.assetIds, photos, signedUrls)} initialDraft={savedPack.draft} savedPackId={savedPack.id} submittedNote={savedPack.draft.sourceNotes} /> : null}
-    {!savedPack && opened ? <div className="space-y-2">{openedSubmissionId ? <div className="flex flex-wrap items-center gap-3"><MarketingGenerateButton submissionId={openedSubmissionId} hasDraft={Boolean(opened.draft)} />{generationSentence ? <p role="status" className="text-sm font-semibold text-slate-900">{generationSentence}</p> : null}</div> : null}<Link href={inboxQuery({ tests: showTests, jobId: jobFilter })} className={secondaryLink}>Close</Link><MarketingJobReview key={opened.id} jobId={opened.jobId} jobName={opened.jobName} unsorted={opened.unsorted} batchLabel={opened.title} jobs={editorJobs} photos={editorPhotos(opened.photoIds, photos, signedUrls)} initialDraft={opened.draft ?? undefined} savedPackId={opened.draftId ?? undefined} submittedNote={opened.summary} /></div> : null}
+    {!savedPack && opened ? <div className="space-y-2">{openedSubmissionId ? <div className="flex flex-wrap items-center gap-3"><MarketingGenerateButton submissionId={openedSubmissionId} hasDraft={Boolean(opened.draft)} cloudAi={cloudAi} />{generationSentence ? <p role="status" className="text-sm font-semibold text-slate-900">{generationSentence}</p> : null}</div> : null}<Link href={inboxQuery({ tests: showTests, jobId: jobFilter })} className={secondaryLink}>Close</Link><MarketingJobReview key={opened.id} jobId={opened.jobId} jobName={opened.jobName} unsorted={opened.unsorted} batchLabel={opened.title} jobs={editorJobs} photos={editorPhotos(opened.photoIds, photos, signedUrls)} initialDraft={opened.draft ?? undefined} savedPackId={opened.draftId ?? undefined} submittedNote={opened.summary} /></div> : null}
     <div className="flex flex-wrap items-center gap-3 text-sm">
       <Link href={inboxQuery({ tests: !showTests, jobId: jobFilter })} className="font-semibold text-slate-900 underline">{showTests ? "Hide test uploads" : "Show test uploads"}</Link>
       {jobFilter ? <Link href={inboxQuery({ tests: showTests })} className="font-semibold text-slate-900 underline">Show every submission</Link> : null}
@@ -207,11 +209,11 @@ function newestGenerationStatus(logs: { action: string; createdAt: string; metad
   return newest?.status ?? "";
 }
 
-function generationJobSentence(status: string) {
-  if (status === "queued") return "Waiting for the local worker";
-  if (status === "running") return "The local worker is writing the draft";
-  if (status === "failed") return "This request stopped";
-  if (status === "held") return "Add details, then queue it again";
+function generationJobSentence(status: string, cloudAi = false) {
+  if (status === "queued") return cloudAi ? "Ready for cloud AI — press Analyse photos & write captions" : "Waiting for the local worker";
+  if (status === "running") return cloudAi ? "Google AI Studio is writing the draft" : "The local worker is writing the draft";
+  if (status === "failed") return cloudAi ? "Last run stopped — try Analyse photos & write captions again" : "This request stopped";
+  if (status === "held") return "Add details in AI setup, then retry";
   return "";
 }
 
@@ -233,11 +235,14 @@ async function readSetup(orgId: string) {
     const heartbeat = heartbeatRow?.metadata && typeof heartbeatRow.metadata === "object" ? heartbeatRow.metadata as { checkedAt?: unknown; state?: unknown } : null;
     const storedHeartbeat = heartbeat && typeof heartbeat.checkedAt === "string" && typeof heartbeat.state === "string" ? { checkedAt: heartbeat.checkedAt, state: heartbeat.state } : null;
     const channels = channelRow?.metadata && typeof channelRow.metadata === "object" && Array.isArray((channelRow.metadata as { channels?: unknown }).channels) ? (channelRow.metadata as { channels: unknown[] }).channels.length : 0;
+    const cloudAi = isGeminiConfigured();
     const automatic = settings.enabled && settings.mode !== "manual" ? "Automatic processing is on" : "Automatic processing is off";
     const checkedAt = storedHeartbeat ? Date.parse(storedHeartbeat.checkedAt) : Number.NaN;
     const fresh = Number.isFinite(checkedAt) && Date.now() - checkedAt <= 5 * 60 * 1000;
     const stale = storedHeartbeat && !fresh ? " Last check-in was over 5 minutes ago. Local AI may be off or this PC may be asleep. This is the last stored check-in, not live GPU use." : "";
-    const ai = storedHeartbeat ? `${automatic}. Worker ${storedHeartbeat.state}, last seen ${new Date(storedHeartbeat.checkedAt).toLocaleString("en-US", { timeZone: "America/New_York" })} Eastern.${stale}` : `${automatic}. No worker check-in is stored. Local AI may be off.`;
+    const ai = cloudAi
+      ? `Cloud AI ready (Google AI Studio · ${geminiModelLabel()}). Runs in Vercel without your PC.`
+      : storedHeartbeat ? `${automatic}. Worker ${storedHeartbeat.state}, last seen ${new Date(storedHeartbeat.checkedAt).toLocaleString("en-US", { timeZone: "America/New_York" })} Eastern.${stale}` : `${automatic}. No worker check-in is stored. Local AI may be off.`;
     const keySet = Boolean(process.env.BUFFER_API_KEY);
     const buffer = !keySet && channels === 0 ? "Buffer is not configured." : !keySet ? `Buffer API key is not set. ${channels} saved ${channels === 1 ? "channel" : "channels"}.` : channels === 0 ? "Buffer key is set, and no channel is saved." : `Buffer key is set. ${channels} saved ${channels === 1 ? "channel" : "channels"}.`;
     return { ai, buffer, heartbeat: storedHeartbeat };

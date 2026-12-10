@@ -26,6 +26,12 @@ import {
   isDemoMode,
 } from "@/lib/demo";
 import { ensureDefaultKpis } from "@/lib/kpis";
+import {
+  LEAD_ARCHIVED_ACTION,
+  LEAD_CONTACTED_ACTION,
+  LEAD_DELETED_ACTION,
+  LEAD_UNARCHIVED_ACTION,
+} from "@/lib/leads";
 import { canManageOrg } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { sanitizeDigestClock, sendDiscordScheduleDigestForOrg } from "@/lib/discord-schedule-digest";
@@ -549,11 +555,13 @@ async function findMatchingExistingJobForLead(orgId: string, lead: { contactName
   const address = (lead.address ?? "").trim();
   const contactName = (lead.contactName ?? "").trim();
   if (!address) return null;
+  const openFilter = { notIn: [JobStatus.COMPLETED, JobStatus.PAID] };
 
   if (contactName) {
     const byAddressAndName = await prisma.job.findFirst({
       where: {
         orgId,
+        status: openFilter,
         address: { equals: address, mode: "insensitive" },
         customer: {
           name: { equals: contactName, mode: "insensitive" },
@@ -568,6 +576,7 @@ async function findMatchingExistingJobForLead(orgId: string, lead: { contactName
   return prisma.job.findFirst({
     where: {
       orgId,
+      status: openFilter,
       address: { equals: address, mode: "insensitive" },
     },
     select: { id: true, customerId: true, status: true },
@@ -795,37 +804,72 @@ export async function createCustomerAction(formData: FormData) {
   revalidatePath("/jobs");
 }
 
-export async function createLeadAction(formData: FormData) {
+const trimmedOptionalEmail = z.preprocess(
+  (value) => (value === null || value === undefined ? "" : String(value).trim()),
+  z.string().email("Enter a valid email address.").or(z.literal("")),
+);
+
+function revalidateLeadPages() {
+  revalidatePath("/leads");
+  revalidatePath("/today");
+  revalidatePath("/dashboard");
+  revalidatePath("/marketing/results");
+}
+
+function deriveAddressFromPayload(address: string | null | undefined, rawPayload: unknown): string {
+  const clean = (address ?? "").trim();
+  if (clean) return clean;
+  if (rawPayload && typeof rawPayload === "object" && !Array.isArray(rawPayload)) {
+    const obj = rawPayload as Record<string, unknown>;
+    const city = typeof obj.city === "string" ? obj.city.trim() : "";
+    const zip = typeof obj.zip === "string" ? obj.zip.trim() : "";
+    const combined = [city, zip].filter(Boolean).join(", ");
+    if (combined) return combined;
+  }
+  return "";
+}
+
+export async function createLeadResultAction(input: {
+  contactName: string;
+  phone?: string;
+  email?: string;
+  address?: string;
+  serviceType?: string;
+  source?: LeadSource;
+  notes?: string;
+}): Promise<{ ok: boolean; deduped?: boolean; leadId?: string; error?: string }> {
   if (isDemoMode()) {
-    revalidatePath("/leads");
-    revalidatePath("/dashboard");
-    return;
+    revalidateLeadPages();
+    return { ok: true, deduped: false };
   }
 
   const auth = await requireAuth();
+  if (!canManageOrg(auth.role)) {
+    return { ok: false, error: "Owner or admin access required." };
+  }
 
   const schema = z.object({
-    contactName: z.string().min(1),
-    phone: z.string().optional(),
-    email: z.string().email().optional().or(z.literal("")),
-    address: z.string().optional(),
-    serviceType: z.string().optional(),
-    source: z.nativeEnum(LeadSource),
-    notes: z.string().optional(),
+    contactName: z.string().trim().min(1, "Contact name is required.").max(191),
+    phone: z.string().max(60).optional(),
+    email: trimmedOptionalEmail,
+    address: z.string().max(250).optional(),
+    serviceType: z.string().max(120).optional(),
+    source: z.nativeEnum(LeadSource).default(LeadSource.WEBSITE_FORM),
+    notes: z.string().max(4000).optional(),
   });
 
-  const parsed = schema.parse({
-    contactName: formData.get("contactName"),
-    phone: formData.get("phone") ?? undefined,
-    email: formData.get("email") ?? undefined,
-    address: formData.get("address") ?? undefined,
-    serviceType: formData.get("serviceType") ?? undefined,
-    source: formData.get("source") ?? LeadSource.OTHER,
-    notes: formData.get("notes") ?? undefined,
-  });
+  const parsedResult = schema.safeParse(input);
+  if (!parsedResult.success) {
+    const firstIssue = parsedResult.error.issues[0]?.message || "Check the lead fields and try again.";
+    return { ok: false, error: firstIssue };
+  }
+  const parsed = parsedResult.data;
 
   const phone = normalizeLeadPhone(parsed.phone);
-  const email = (parsed.email ?? "").trim().toLowerCase();
+  const email = parsed.email.toLowerCase();
+  const address = (parsed.address ?? "").trim();
+  const serviceType = (parsed.serviceType ?? "").trim();
+  const notes = (parsed.notes ?? "").trim();
   const openStageFilter = [LeadStage.NEW, LeadStage.CONTACTED, LeadStage.SITE_VISIT_SET, LeadStage.ESTIMATE_SENT];
 
   const dedupeCandidates =
@@ -854,10 +898,10 @@ export async function createLeadAction(formData: FormData) {
         contactName: parsed.contactName || existing.contactName,
         phone: phone || existing.phone,
         email: email || existing.email,
-        address: parsed.address || existing.address,
-        serviceType: parsed.serviceType || existing.serviceType,
+        address: address || existing.address,
+        serviceType: serviceType || existing.serviceType,
         source: parsed.source,
-        notes: parsed.notes ? `${existing.notes ? `${existing.notes}\n` : ""}${parsed.notes}` : existing.notes,
+        notes: notes ? `${existing.notes ? `${existing.notes}\n` : ""}${notes}` : existing.notes,
       },
     })
     : await prisma.lead.create({
@@ -866,10 +910,10 @@ export async function createLeadAction(formData: FormData) {
         contactName: parsed.contactName,
         phone: phone || null,
         email: email || null,
-        address: parsed.address || null,
-        serviceType: parsed.serviceType || null,
+        address: address || null,
+        serviceType: serviceType || null,
         source: parsed.source,
-        notes: parsed.notes || null,
+        notes: notes || null,
         stage: LeadStage.NEW,
       },
     });
@@ -878,71 +922,117 @@ export async function createLeadAction(formData: FormData) {
     leadId: lead.id,
     source: parsed.source,
   });
-  revalidatePath("/leads");
-  revalidatePath("/dashboard");
+  revalidateLeadPages();
+  return { ok: true, deduped: Boolean(existing), leadId: lead.id };
 }
 
-export async function updateLeadDetailsAction(formData: FormData) {
+export async function createLeadAction(formData: FormData) {
+  const res = await createLeadResultAction({
+    contactName: String(formData.get("contactName") ?? ""),
+    phone: formData.get("phone") ? String(formData.get("phone")) : undefined,
+    email: formData.get("email") ? String(formData.get("email")) : undefined,
+    address: formData.get("address") ? String(formData.get("address")) : undefined,
+    serviceType: formData.get("serviceType") ? String(formData.get("serviceType")) : undefined,
+    source: (formData.get("source") as LeadSource) ?? LeadSource.OTHER,
+    notes: formData.get("notes") ? String(formData.get("notes")) : undefined,
+  });
+  if (!res.ok) throw new Error(res.error || "Could not create lead.");
+}
+
+export async function updateLeadDetailsResultAction(input: {
+  leadId: string;
+  contactName: string;
+  phone?: string;
+  email?: string;
+  address?: string;
+  serviceType?: string;
+  source: LeadSource;
+  stage?: LeadStage;
+  lostReason?: string;
+  notes?: string;
+}): Promise<{ ok: boolean; error?: string }> {
   if (isDemoMode()) {
-    revalidatePath("/leads");
-    revalidatePath("/dashboard");
-    return;
+    revalidateLeadPages();
+    return { ok: true };
   }
 
   const auth = await requireAuth();
+  if (!canManageOrg(auth.role)) {
+    return { ok: false, error: "Owner or admin access required." };
+  }
 
   const schema = z.object({
     leadId: z.string().uuid(),
-    contactName: z.string().trim().min(1).max(191),
-    phone: z.string().optional().or(z.literal("")),
-    email: z.string().email().optional().or(z.literal("")),
-    address: z.string().optional().or(z.literal("")),
-    serviceType: z.string().optional().or(z.literal("")),
+    contactName: z.string().trim().min(1, "Contact name is required.").max(191),
+    phone: z.string().max(60).optional().or(z.literal("")),
+    email: trimmedOptionalEmail,
+    address: z.string().max(250).optional().or(z.literal("")),
+    serviceType: z.string().max(120).optional().or(z.literal("")),
     source: z.nativeEnum(LeadSource),
-    notes: z.string().optional().or(z.literal("")),
+    stage: z.nativeEnum(LeadStage).optional(),
+    lostReason: z.string().max(250).optional().or(z.literal("")),
+    notes: z.string().max(4000).optional().or(z.literal("")),
   });
 
-  const parsed = schema.parse({
-    leadId: formData.get("leadId"),
-    contactName: formData.get("contactName"),
-    phone: formData.get("phone") ?? undefined,
-    email: formData.get("email") ?? undefined,
-    address: formData.get("address") ?? undefined,
-    serviceType: formData.get("serviceType") ?? undefined,
-    source: formData.get("source") ?? LeadSource.OTHER,
-    notes: formData.get("notes") ?? undefined,
-  });
+  const parsedResult = schema.safeParse(input);
+  if (!parsedResult.success) {
+    return { ok: false, error: parsedResult.error.issues[0]?.message || "Check the fields and try again." };
+  }
+  const parsed = parsedResult.data;
 
-  const lead = await prisma.lead.findFirstOrThrow({
+  const lead = await prisma.lead.findFirst({
     where: { id: parsed.leadId, orgId: auth.orgId },
-    select: { id: true, jobId: true },
+    select: { id: true, jobId: true, stage: true, lostReason: true },
   });
+  if (!lead) return { ok: false, error: "Lead not found." };
 
   const phone = normalizeLeadPhone(parsed.phone);
-  const email = (parsed.email ?? "").trim().toLowerCase();
+  const email = parsed.email.toLowerCase();
   const address = (parsed.address ?? "").trim();
   const serviceType = (parsed.serviceType ?? "").trim();
   const notes = (parsed.notes ?? "").trim();
+  const nextStage = parsed.stage ?? lead.stage;
+  const lostReason =
+    nextStage === LeadStage.LOST
+      ? (parsed.lostReason ?? "").trim() || lead.lostReason || "unspecified"
+      : null;
 
   await prisma.lead.update({
     where: { id: lead.id },
     data: {
-      contactName: parsed.contactName.trim(),
+      contactName: parsed.contactName,
       phone: phone || null,
       email: email || null,
       address: address || null,
       serviceType: serviceType || null,
       source: parsed.source,
+      stage: nextStage,
+      lostReason,
       notes: notes || null,
     },
   });
 
   await logActivity(auth.orgId, lead.jobId ?? null, auth.userId, "lead.details.updated", {
     leadId: lead.id,
+    ...(parsed.stage && parsed.stage !== lead.stage ? { stage: nextStage } : {}),
   });
 
-  revalidatePath("/leads");
-  revalidatePath("/dashboard");
+  revalidateLeadPages();
+  return { ok: true };
+}
+
+export async function updateLeadDetailsAction(formData: FormData) {
+  const res = await updateLeadDetailsResultAction({
+    leadId: String(formData.get("leadId") ?? ""),
+    contactName: String(formData.get("contactName") ?? ""),
+    phone: formData.get("phone") ? String(formData.get("phone")) : "",
+    email: formData.get("email") ? String(formData.get("email")) : "",
+    address: formData.get("address") ? String(formData.get("address")) : "",
+    serviceType: formData.get("serviceType") ? String(formData.get("serviceType")) : "",
+    source: (formData.get("source") as LeadSource) ?? LeadSource.OTHER,
+    notes: formData.get("notes") ? String(formData.get("notes")) : "",
+  });
+  if (!res.ok) throw new Error(res.error || "Could not update lead.");
 }
 
 export async function sendDailyOpsDigestAction() {
@@ -1013,49 +1103,65 @@ export async function sendDailyOpsDigestAction() {
   });
 }
 
-export async function updateLeadStageAction(formData: FormData) {
+export async function updateLeadStageResultAction(input: {
+  leadId: string;
+  stage: LeadStage;
+  lostReason?: string;
+}): Promise<{ ok: boolean; convertedJobId?: string; convertedJobName?: string; error?: string }> {
   if (isDemoMode()) {
-    revalidatePath("/leads");
-    revalidatePath("/dashboard");
-    return;
+    revalidateLeadPages();
+    return { ok: true };
   }
 
   const auth = await requireAuth();
-  const leadId = String(formData.get("leadId") ?? "");
-  const stage = String(formData.get("stage") ?? "") as LeadStage;
-  const lostReason = String(formData.get("lostReason") ?? "").trim();
-
-  if (!leadId || !stage) return;
-
-  const existing = await prisma.lead.findFirstOrThrow({
-    where: { id: leadId, orgId: auth.orgId },
-  });
-
-  // If a lead is being marked WON and it doesn't yet have a job, automatically
-  // convert it to a Customer + Job instead of just updating the stage. This
-  // keeps the lead pipeline in sync with jobs without requiring an extra click.
-  if (stage === LeadStage.WON && !existing.jobId) {
-    await convertLeadToJobInternal(auth, existing.id, "");
-    revalidatePath("/leads");
-    revalidatePath("/jobs");
-    revalidatePath("/dashboard");
-    return;
+  if (!canManageOrg(auth.role)) {
+    return { ok: false, error: "Owner or admin access required." };
   }
 
+  const parsed = z
+    .object({
+      leadId: z.string().uuid(),
+      stage: z.nativeEnum(LeadStage),
+      lostReason: z.string().max(250).optional(),
+    })
+    .safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Invalid stage update." };
+
+  const existing = await prisma.lead.findFirst({
+    where: { id: parsed.data.leadId, orgId: auth.orgId },
+  });
+  if (!existing) return { ok: false, error: "Lead not found." };
+
+  if (parsed.data.stage === LeadStage.WON && !existing.jobId) {
+    const job = await convertLeadToJobInternal(auth, existing.id, "");
+    revalidateLeadPages();
+    revalidatePath("/jobs");
+    return { ok: true, convertedJobId: job.id, convertedJobName: job.jobName };
+  }
+
+  const lostReason = (parsed.data.lostReason ?? "").trim();
   const lead = await prisma.lead.update({
     where: { id: existing.id },
     data: {
-      stage,
-      lostReason: stage === LeadStage.LOST ? lostReason || "unspecified" : null,
+      stage: parsed.data.stage,
+      lostReason: parsed.data.stage === LeadStage.LOST ? lostReason || existing.lostReason || "unspecified" : null,
     },
   });
 
   await logActivity(auth.orgId, lead.jobId ?? null, auth.userId, "lead.stage.updated", {
     leadId: lead.id,
-    stage,
+    stage: parsed.data.stage,
   });
-  revalidatePath("/leads");
-  revalidatePath("/dashboard");
+  revalidateLeadPages();
+  return { ok: true };
+}
+
+export async function updateLeadStageAction(formData: FormData) {
+  const leadId = String(formData.get("leadId") ?? "");
+  const stage = String(formData.get("stage") ?? "") as LeadStage;
+  const lostReason = String(formData.get("lostReason") ?? "").trim();
+  if (!leadId || !stage) return;
+  await updateLeadStageResultAction({ leadId, stage, lostReason });
 }
 
 async function convertLeadToJobInternal(
@@ -1162,17 +1268,38 @@ async function convertLeadToJobInternal(
     return prisma.job.findFirstOrThrow({ where: { id: matchedJob.id, orgId: auth.orgId } });
   }
 
-  const customer = await prisma.customer.create({
-    data: {
-      orgId: auth.orgId,
-      name: lead.contactName,
-      phone: lead.phone,
-      email: lead.email,
-      addresses: lead.address ? [{ label: "primary", value: lead.address }] : undefined,
-      leadSource: lead.source,
-      notes: lead.notes,
-    },
-  });
+  const resolvedAddress = deriveAddressFromPayload(lead.address, lead.rawPayload);
+
+  // Dedupe existing Customer by phone or email before creating a duplicate customer row.
+  const normalizedPhone = normalizeLeadPhone(lead.phone ?? undefined);
+  const normalizedEmail = (lead.email ?? "").trim().toLowerCase();
+  const existingCustomer =
+    normalizedPhone || normalizedEmail
+      ? await prisma.customer.findFirst({
+        where: {
+          orgId: auth.orgId,
+          OR: [
+            ...(normalizedPhone ? [{ phone: normalizedPhone }] : []),
+            ...(normalizedEmail ? [{ email: { equals: normalizedEmail, mode: "insensitive" as const } }] : []),
+          ],
+        },
+        orderBy: { updatedAt: "desc" },
+      })
+      : null;
+
+  const customer =
+    existingCustomer ??
+    (await prisma.customer.create({
+      data: {
+        orgId: auth.orgId,
+        name: lead.contactName,
+        phone: lead.phone,
+        email: lead.email,
+        addresses: resolvedAddress ? [{ label: "primary", value: resolvedAddress }] : undefined,
+        leadSource: lead.source,
+        notes: lead.notes,
+      },
+    }));
 
   const conversionDate = new Date();
   const conversionEndDate = addDays(conversionDate, 14);
@@ -1181,8 +1308,8 @@ async function convertLeadToJobInternal(
     data: {
       orgId: auth.orgId,
       customerId: customer.id,
-      jobName: jobNameInput || buildLeadJobNameFromLead(lead),
-      address: lead.address || "Address pending",
+      jobName: jobNameInput || buildLeadJobNameFromLead({ ...lead, address: resolvedAddress || lead.address }),
+      address: resolvedAddress || "Address pending",
       status: options?.jobStatus ?? JobStatus.ESTIMATE,
       categoryTags: [inferServiceTagFromText(lead.serviceType) ?? "general-remodeling", "lead-converted"],
       startDate: conversionDate,
@@ -1213,6 +1340,7 @@ async function convertLeadToJobInternal(
       jobId: job.id,
       contactName: lead.contactName,
       serviceType: lead.serviceType,
+      conversionValue: joistContractTotal > 0 ? joistContractTotal : undefined,
       utmSource: lead.utmSource ?? null,
       utmMedium: lead.utmMedium ?? null,
       utmCampaign: lead.utmCampaign ?? null,
@@ -1222,25 +1350,214 @@ async function convertLeadToJobInternal(
   return job;
 }
 
-export async function convertLeadToJobAction(formData: FormData) {
+export async function convertLeadToJobResultAction(input: {
+  leadId: string;
+  jobName?: string;
+}): Promise<{ ok: boolean; jobId?: string; jobName?: string; error?: string }> {
   if (isDemoMode()) {
-    revalidatePath("/leads");
+    revalidateLeadPages();
     revalidatePath("/jobs");
-    revalidatePath("/dashboard");
-    return;
+    return { ok: true, jobId: "demo-job-1", jobName: input.jobName || "Converted Job" };
   }
 
   const auth = await requireAuth();
+  if (!canManageOrg(auth.role)) {
+    return { ok: false, error: "Owner or admin access required." };
+  }
+
+  const parsed = z.object({ leadId: z.string().uuid(), jobName: z.string().max(191).optional() }).safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Invalid lead selection." };
+
+  try {
+    const job = await convertLeadToJobInternal(auth, parsed.data.leadId, (parsed.data.jobName ?? "").trim());
+    revalidateLeadPages();
+    revalidatePath("/jobs");
+    return { ok: true, jobId: job.id, jobName: job.jobName };
+  } catch {
+    return { ok: false, error: "Could not convert this lead to a job." };
+  }
+}
+
+export async function convertLeadToJobAction(formData: FormData) {
   const leadId = String(formData.get("leadId") ?? "");
-  const jobNameInput = String(formData.get("jobName") ?? "").trim();
-
+  const jobName = String(formData.get("jobName") ?? "").trim();
   if (!leadId) return;
+  await convertLeadToJobResultAction({ leadId, jobName });
+}
 
-  await convertLeadToJobInternal(auth, leadId, jobNameInput);
+export async function archiveLeadAction(leadId: string, reason?: string): Promise<{ ok: boolean; error?: string }> {
+  if (isDemoMode()) {
+    revalidateLeadPages();
+    return { ok: true };
+  }
+  const auth = await requireAuth();
+  if (!canManageOrg(auth.role)) return { ok: false, error: "Owner or admin access required." };
+  if (!z.string().uuid().safeParse(leadId).success) return { ok: false, error: "Invalid lead." };
 
-  revalidatePath("/leads");
-  revalidatePath("/jobs");
-  revalidatePath("/dashboard");
+  const lead = await prisma.lead.findFirst({ where: { id: leadId, orgId: auth.orgId }, select: { id: true, jobId: true } });
+  if (!lead) return { ok: false, error: "Lead not found." };
+
+  await logActivity(auth.orgId, lead.jobId ?? null, auth.userId, LEAD_ARCHIVED_ACTION, {
+    leadId: lead.id,
+    ...(reason?.trim() ? { reason: reason.trim().slice(0, 200) } : {}),
+  });
+  revalidateLeadPages();
+  return { ok: true };
+}
+
+export async function unarchiveLeadAction(leadId: string): Promise<{ ok: boolean; error?: string }> {
+  if (isDemoMode()) {
+    revalidateLeadPages();
+    return { ok: true };
+  }
+  const auth = await requireAuth();
+  if (!canManageOrg(auth.role)) return { ok: false, error: "Owner or admin access required." };
+  if (!z.string().uuid().safeParse(leadId).success) return { ok: false, error: "Invalid lead." };
+
+  const lead = await prisma.lead.findFirst({ where: { id: leadId, orgId: auth.orgId }, select: { id: true, jobId: true } });
+  if (!lead) return { ok: false, error: "Lead not found." };
+
+  await logActivity(auth.orgId, lead.jobId ?? null, auth.userId, LEAD_UNARCHIVED_ACTION, {
+    leadId: lead.id,
+  });
+  revalidateLeadPages();
+  return { ok: true };
+}
+
+export async function deleteLeadAction(leadId: string): Promise<{ ok: boolean; error?: string }> {
+  if (isDemoMode()) {
+    revalidateLeadPages();
+    return { ok: true };
+  }
+  const auth = await requireAuth();
+  if (!canManageOrg(auth.role)) return { ok: false, error: "Owner or admin access required." };
+  if (!z.string().uuid().safeParse(leadId).success) return { ok: false, error: "Invalid lead." };
+
+  const lead = await prisma.lead.findFirst({
+    where: { id: leadId, orgId: auth.orgId },
+    select: { id: true, contactName: true, stage: true, source: true, jobId: true },
+  });
+  if (!lead) return { ok: false, error: "Lead not found." };
+
+  // Safe delete: zero inbound FKs point to Lead; linked Job & Customer remain untouched.
+  await prisma.lead.delete({ where: { id: lead.id } });
+  await logActivity(auth.orgId, lead.jobId ?? null, auth.userId, LEAD_DELETED_ACTION, {
+    leadId: lead.id,
+    contactName: lead.contactName,
+    stage: lead.stage,
+    source: lead.source,
+    hadJobId: Boolean(lead.jobId),
+  });
+  revalidateLeadPages();
+  return { ok: true };
+}
+
+export async function bulkLeadMutationAction(input: {
+  leadIds: string[];
+  action: "archive" | "unarchive" | "delete" | "stage";
+  stage?: LeadStage;
+  lostReason?: string;
+}): Promise<{ ok: boolean; count: number; error?: string }> {
+  if (isDemoMode()) {
+    revalidateLeadPages();
+    return { ok: true, count: input.leadIds.length };
+  }
+  const auth = await requireAuth();
+  if (!canManageOrg(auth.role)) return { ok: false, count: 0, error: "Owner or admin access required." };
+
+  const parsed = z
+    .object({
+      leadIds: z.array(z.string().uuid()).min(1).max(100),
+      action: z.enum(["archive", "unarchive", "delete", "stage"]),
+      stage: z.nativeEnum(LeadStage).optional(),
+      lostReason: z.string().max(250).optional(),
+    })
+    .safeParse(input);
+  if (!parsed.success) return { ok: false, count: 0, error: "Select at least one lead." };
+
+  const targets = await prisma.lead.findMany({
+    where: { orgId: auth.orgId, id: { in: parsed.data.leadIds } },
+    select: { id: true, contactName: true, stage: true, source: true, jobId: true },
+  });
+  if (!targets.length) return { ok: false, count: 0, error: "No matching leads found." };
+
+  const ids = targets.map((t) => t.id);
+
+  if (parsed.data.action === "delete") {
+    await prisma.lead.deleteMany({ where: { orgId: auth.orgId, id: { in: ids } } });
+    await prisma.activityLog.createMany({
+      data: targets.map((t) => ({
+        orgId: auth.orgId,
+        jobId: t.jobId ?? null,
+        actorId: auth.userId,
+        action: LEAD_DELETED_ACTION,
+        metadata: { leadId: t.id, contactName: t.contactName, stage: t.stage, source: t.source, hadJobId: Boolean(t.jobId), bulk: true },
+      })),
+    });
+  } else if (parsed.data.action === "archive" || parsed.data.action === "unarchive") {
+    const act = parsed.data.action === "archive" ? LEAD_ARCHIVED_ACTION : LEAD_UNARCHIVED_ACTION;
+    await prisma.activityLog.createMany({
+      data: targets.map((t) => ({
+        orgId: auth.orgId,
+        jobId: t.jobId ?? null,
+        actorId: auth.userId,
+        action: act,
+        metadata: { leadId: t.id, bulk: true },
+      })),
+    });
+  } else if (parsed.data.action === "stage") {
+    if (!parsed.data.stage) return { ok: false, count: 0, error: "Choose a stage." };
+    const nextStage = parsed.data.stage;
+    if (nextStage === LeadStage.WON) {
+      for (const t of targets) {
+        if (!t.jobId) await convertLeadToJobInternal(auth, t.id, "");
+        else await prisma.lead.update({ where: { id: t.id }, data: { stage: LeadStage.WON, lostReason: null } });
+      }
+      revalidatePath("/jobs");
+    } else {
+      await prisma.lead.updateMany({
+        where: { orgId: auth.orgId, id: { in: ids } },
+        data: {
+          stage: nextStage,
+          lostReason: nextStage === LeadStage.LOST ? (parsed.data.lostReason ?? "").trim() || "unspecified" : null,
+        },
+      });
+      await prisma.activityLog.createMany({
+        data: targets.map((t) => ({
+          orgId: auth.orgId,
+          jobId: t.jobId ?? null,
+          actorId: auth.userId,
+          action: "lead.stage.updated",
+          metadata: { leadId: t.id, stage: nextStage, bulk: true },
+        })),
+      });
+    }
+  }
+
+  revalidateLeadPages();
+  return { ok: true, count: targets.length };
+}
+
+export async function logLeadContactAction(
+  leadId: string,
+  channel: "call" | "text" | "email",
+): Promise<{ ok: boolean }> {
+  if (isDemoMode()) return { ok: true };
+  try {
+    const auth = await requireAuth();
+    if (!canManageOrg(auth.role)) return { ok: false };
+    if (!z.string().uuid().safeParse(leadId).success) return { ok: false };
+    const lead = await prisma.lead.findFirst({ where: { id: leadId, orgId: auth.orgId }, select: { id: true, jobId: true } });
+    if (!lead) return { ok: false };
+    await logActivity(auth.orgId, lead.jobId ?? null, auth.userId, LEAD_CONTACTED_ACTION, {
+      leadId: lead.id,
+      channel,
+    });
+    revalidatePath("/leads");
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
 }
 
 export async function importJoistCsvAction(formData: FormData) {

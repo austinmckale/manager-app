@@ -2,9 +2,11 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { LeadStage } from "@prisma/client";
 import { endOfDay, format, startOfDay } from "date-fns";
+import { updateLeadStageAction } from "@/app/(app)/actions";
 import { requireAuth } from "@/lib/auth";
 import { getTodayOpsSummary } from "@/lib/data";
 import { isDemoMode } from "@/lib/demo";
+import { getArchivedLeadIds } from "@/lib/leads";
 import { prisma } from "@/lib/prisma";
 import { createRoutePerf } from "@/lib/route-perf";
 import { RoutePanelSkeleton } from "@/components/route-panel-skeleton";
@@ -54,12 +56,20 @@ async function TodayPageContent() {
                 createdAt: new Date(Date.now() - 3 * 60 * 60 * 1000),
               },
             ])
-          : prisma.lead.findMany({
-              where: { orgId: auth.orgId, stage: LeadStage.NEW, jobId: null },
-              orderBy: { createdAt: "asc" },
-              take: 5,
-              select: { id: true, contactName: true, phone: true, email: true, serviceType: true, createdAt: true },
-            }),
+          : (async () => {
+              const archivedIds = [...(await getArchivedLeadIds(auth.orgId))];
+              return prisma.lead.findMany({
+                where: {
+                  orgId: auth.orgId,
+                  stage: LeadStage.NEW,
+                  jobId: null,
+                  ...(archivedIds.length ? { id: { notIn: archivedIds } } : {}),
+                },
+                orderBy: { createdAt: "asc" },
+                take: 5,
+                select: { id: true, contactName: true, phone: true, email: true, serviceType: true, createdAt: true },
+              });
+            })(),
       ]),
     );
 
@@ -108,28 +118,47 @@ async function TodayPageContent() {
                 const waiting = leadWaitAlert(lead.createdAt);
                 return (
                   <li key={lead.id} className="rounded-xl border border-slate-200 p-3">
-                    <p className="text-sm font-semibold text-slate-900">
-                      {lead.contactName}
-                      {waiting ? (
-                        <span className="ml-2 rounded-full bg-red-100 px-2 py-0.5 align-middle text-[10px] font-semibold text-red-700">
-                          {waiting}
-                        </span>
-                      ) : null}
-                    </p>
-                    <p className="text-xs text-slate-500">
-                      {lead.serviceType || "Service TBD"} · came in {format(lead.createdAt, "EEE h:mm a")}
-                    </p>
-                    <div className="mt-2 grid grid-cols-2 gap-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <Link href={`/leads#lead-${lead.id}`} className="text-sm font-semibold text-slate-900 hover:text-teal-700 hover:underline">
+                          {lead.contactName}
+                        </Link>
+                        {waiting ? (
+                          <span className="ml-2 rounded-full bg-red-100 px-2 py-0.5 align-middle text-[10px] font-semibold text-red-700">
+                            {waiting}
+                          </span>
+                        ) : null}
+                        <p className="text-xs text-slate-500">
+                          {lead.serviceType || "Service TBD"} · came in {format(lead.createdAt, "EEE h:mm a")}
+                        </p>
+                      </div>
+                      <Link href={`/leads#lead-${lead.id}`} className="shrink-0 text-xs font-medium text-teal-700 hover:underline">
+                        Open →
+                      </Link>
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-2">
                       {links.call ? (
-                        <a href={links.call} className="rounded-xl bg-teal-600 py-2.5 text-center text-sm font-semibold text-white">
+                        <a href={links.call} className="flex-1 rounded-xl bg-teal-600 px-3 py-2.5 text-center text-sm font-semibold text-white">
                           Call
                         </a>
                       ) : null}
                       {links.text ? (
-                        <a href={links.text} className="rounded-xl border border-teal-600 py-2.5 text-center text-sm font-semibold text-teal-700">
+                        <a href={links.text} className="flex-1 rounded-xl border border-teal-600 px-3 py-2.5 text-center text-sm font-semibold text-teal-700">
                           Text
                         </a>
                       ) : null}
+                      {!links.call && !links.text && links.email ? (
+                        <a href={links.email} className="flex-1 rounded-xl bg-teal-600 px-3 py-2.5 text-center text-sm font-semibold text-white">
+                          Email
+                        </a>
+                      ) : null}
+                      <form action={updateLeadStageAction} className="flex-1">
+                        <input type="hidden" name="leadId" value={lead.id} />
+                        <input type="hidden" name="stage" value={LeadStage.CONTACTED} />
+                        <button type="submit" className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-center text-sm font-semibold text-slate-700 hover:bg-slate-50">
+                          Mark contacted
+                        </button>
+                      </form>
                     </div>
                   </li>
                 );

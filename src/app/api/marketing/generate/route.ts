@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
 import { requireAuth } from "@/lib/auth";
 import { isDashboardOwnerEmail } from "@/lib/client-portal-policy";
 import { isDemoMode } from "@/lib/demo";
@@ -8,6 +9,8 @@ import { ownerAssetIds, ownerGenerationBodySchema, ownerInviteFromReceipts, Owne
 import { canManageOrg } from "@/lib/permissions";
 import { prisma } from "@/lib/prisma";
 import { queueOwnerGenerationJob } from "../../../../../scripts/local-generation-queue";
+
+export const maxDuration = 60;
 
 export async function POST(request: Request) {
   if (request.headers.get("origin") !== new URL(request.url).origin) return NextResponse.json({ error: "Invalid request origin." }, { status: 403 });
@@ -22,6 +25,32 @@ export async function POST(request: Request) {
     const invite = ownerInviteFromReceipts(auth.orgId, body.data.submissionId, receipts);
     const assets = await prisma.fileAsset.findMany({ where: { tags: { hasEvery: [`intake:${invite.inviteId}`, `submission:${body.data.submissionId}`] }, job: { orgId: auth.orgId }, NOT: { tags: { has: ARCHIVED_PHOTO_TAG } } }, orderBy: { createdAt: "asc" }, take: 25, select: { id: true, tags: true, job: { select: { orgId: true } } } });
     const assetIds = ownerAssetIds(auth.orgId, invite.inviteId, body.data.submissionId, invite.fileAssetIds, assets);
+    if (typeof process !== "undefined" && Boolean(process.env?.GEMINI_API_KEY?.trim())) {
+      const { runCloudGeneration } = await import("@/lib/cloud-ai/runner");
+      const generated = await runCloudGeneration({
+        orgId: auth.orgId,
+        jobId: invite.jobId,
+        inviteId: invite.inviteId,
+        submissionId: body.data.submissionId,
+        actorId: auth.userId,
+      });
+      revalidatePath("/marketing");
+      return NextResponse.json({
+        ok: generated.status !== "failed",
+        id: generated.id,
+        submissionId: body.data.submissionId,
+        inviteId: invite.inviteId,
+        status: generated.status,
+        draftId: generated.draftId,
+        engine: generated.engine,
+        source: "owner",
+        deduped: generated.alreadyExists,
+        approved: false,
+        published: false,
+        issues: generated.issues ?? [],
+        error: generated.error ?? null,
+      }, { status: generated.status === "failed" ? 502 : 200 });
+    }
     const queued = await queueOwnerGenerationJob(prisma, auth.orgId, invite.jobId, invite.inviteId, body.data.submissionId, assetIds, auth.userId);
     return NextResponse.json({ ok: true, id: queued.id, submissionId: queued.job.submissionId, inviteId: queued.job.inviteId, status: queued.job.status, attempts: queued.job.attempts, engine: queued.job.engine ?? null, source: queued.job.source ?? null, deduped: queued.deduped, approved: queued.approved });
   } catch (error) {

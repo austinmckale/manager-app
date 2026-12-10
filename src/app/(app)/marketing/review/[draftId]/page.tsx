@@ -10,6 +10,7 @@ import { exampleDraft, exampleJobId, examplePhotos } from "@/lib/marketing-examp
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { captionLocksId, captionLocksSchema } from "@/lib/caption-revision";
+import { isGeminiConfigured } from "@/lib/cloud-ai/gemini";
 
 export const dynamic = "force-dynamic";
 export default async function ContentReviewPage({ params }: { params: Promise<{ draftId: string }> }) {
@@ -22,5 +23,5 @@ export default async function ContentReviewPage({ params }: { params: Promise<{ 
   const locks = captionLocksSchema.safeParse((await prisma.activityLog.findUnique({ where: { id: captionLocksId(auth.orgId, context.draftId) }, select: { metadata: true } }))?.metadata);
   const signed = await supabaseAdmin.storage.from(process.env.SUPABASE_STORAGE_BUCKET || "job-assets").createSignedUrls(context.assets.map((asset) => asset.storageKey), 3600);
   const urls = new Map(signed.data?.map((item) => [item.path, item.signedUrl]) || []);
-  return <ContentReviewEditor key={context.draftId} lockedFields={locks.success ? locks.data.fields : []} draftId={context.draftId} jobId={context.jobId} jobName={context.jobName} inputHash={context.inputHash} originalNotes={context.originals.receiptNotes.join("\n\n")} initialDraft={context.draft} photos={context.assets.map((asset) => ({ id: asset.id, fileName: asset.fileName, url: urls.get(asset.storageKey) || "", description: asset.description || "" }))} audio={context.audio.map(({ id, transcript, status }) => ({ id, transcript, status }))} review={context.review} copyFindings={postedCopyChecks(context.draft)} approvedAt={context.approvedAt} superseded={context.superseded} replacementDraftId={context.replacementDraftId} voicePending={context.voicePending} />;
+  return <ContentReviewEditor key={context.draftId} cloudAi={isGeminiConfigured()} lockedFields={locks.success ? locks.data.fields : []} draftId={context.draftId} jobId={context.jobId} jobName={context.jobName} inputHash={context.inputHash} originalNotes={context.originals.receiptNotes.join("\n\n")} initialDraft={context.draft} photos={context.assets.map((asset) => ({ id: asset.id, fileName: asset.fileName, url: urls.get(asset.storageKey) || "", description: asset.description || "" }))} audio={context.audio.map(({ id, transcript, status }) => ({ id, transcript, status }))} review={context.review} copyFindings={postedCopyChecks(context.draft)} approvedAt={context.approvedAt} superseded={context.superseded} replacementDraftId={context.replacementDraftId} voicePending={context.voicePending} />;
 }

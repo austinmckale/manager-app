@@ -26,8 +26,26 @@ export async function POST(request: Request) {
   if (isDemoMode()) return NextResponse.json({ error: "Preview only. Nothing was saved." }, { status: 409 });
   const parsed = bodySchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "Choose what to do." }, { status: 400 });
+  const cloudAi = typeof process !== "undefined" && Boolean(process.env?.GEMINI_API_KEY?.trim());
   try {
-    const result = parsed.data.action === "fill" ? await fillPicks(prisma, auth) : await skipPick(prisma, auth, parsed.data.draftId);
+    const result = parsed.data.action === "fill" ? await fillPicks(prisma, auth, cloudAi ? 15_000 : 40_000) : await skipPick(prisma, auth, parsed.data.draftId);
+    if (parsed.data.action === "fill" && cloudAi) {
+      try {
+        const nextServer = await import("next/server");
+        if (typeof nextServer.after === "function") {
+          nextServer.after(async () => {
+            const { listQueuedCaptionRevisions } = await import("@/lib/caption-revision-store");
+            const { runCloudCaptionRevision } = await import("@/lib/cloud-ai/runner");
+            const queued = (await listQueuedCaptionRevisions(prisma, auth.orgId)).filter((item) => item.apply).slice(0, 1);
+            for (const item of queued) {
+              await runCloudCaptionRevision(auth.orgId, item.id).catch(() => undefined);
+            }
+          });
+        }
+      } catch {
+        // Queued picks remain saved safely in ActivityLog.
+      }
+    }
     revalidatePath("/marketing/picks");
     return NextResponse.json({ ok: true, ...result, approved: false, published: false });
   } catch (error) {

@@ -14,6 +14,8 @@ const captionRevisionQuerySchema = captionRevisionBodySchema.pick({
   inputHash: true,
 });
 
+export const maxDuration = 60;
+
 export async function POST(request: Request) {
   if (request.headers.get("origin") !== new URL(request.url).origin) {
     return NextResponse.json({ error: "Invalid request origin." }, { status: 403 });
@@ -66,6 +68,20 @@ export async function POST(request: Request) {
       instruction: body.instruction,
       status: "queued",
     });
+    if (typeof process !== "undefined" && Boolean(process.env?.GEMINI_API_KEY?.trim()) && queued.status === "queued") {
+      const { runCloudCaptionRevision } = await import("@/lib/cloud-ai/runner");
+      const ran = await runCloudCaptionRevision(auth.orgId, queued.id);
+      return NextResponse.json({
+        ok: true,
+        id: queued.id,
+        status: ran.status === "skipped" ? queued.status : ran.status,
+        social: ran.social,
+        googleBusiness: ran.googleBusiness,
+        error: ran.error ?? null,
+        approved: false,
+        published: false,
+      });
+    }
     return NextResponse.json({
       ok: true,
       id: queued.id,
@@ -90,6 +106,20 @@ async function regenerate(raw: unknown, auth: { orgId: string; userId: string })
     const instruction = regenerateInstruction(body.note);
     const queued = await queueCaptionRevision(prisma, auth.orgId, auth.userId, context.jobId, context.draftId, context.inputHash, instruction, context.draft.social, context.draft.googleBusiness, { locked: body.locked });
     await appendCaptionTurn(prisma, auth.orgId, auth.userId, context.draftId, { at: new Date().toISOString(), instruction, status: "queued" });
+    if (typeof process !== "undefined" && Boolean(process.env?.GEMINI_API_KEY?.trim()) && queued.status === "queued") {
+      const { runCloudCaptionRevision } = await import("@/lib/cloud-ai/runner");
+      const ran = await runCloudCaptionRevision(auth.orgId, queued.id);
+      return NextResponse.json({
+        ok: true,
+        id: queued.id,
+        status: ran.status === "skipped" ? queued.status : ran.status,
+        proposal: ran.proposal ?? {},
+        remaining: ran.remaining ?? null,
+        error: ran.error ?? null,
+        approved: false,
+        published: false,
+      });
+    }
     return NextResponse.json({ ok: true, id: queued.id, status: queued.status, approved: false, published: false });
   } catch {
     return NextResponse.json({ error: "Could not queue the request. The draft is still saved." }, { status: 503 });

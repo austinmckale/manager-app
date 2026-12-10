@@ -25,15 +25,18 @@ async function saveLocks(tx: Prisma.TransactionClient, base: { orgId: string; ac
   const metadata = { draftId, fields: [...new Set(fields)] };
   await tx.activityLog.upsert({ where: { id }, create: { ...base, id, action: CAPTION_LOCKS_ACTION, metadata }, update: { metadata } });
 }
-async function queueCheck(tx: Prisma.TransactionClient, base: { orgId: string; actorId: string; jobId: string }, target: { draftId: string; inputHash: string; reviewId: string }) {
+async function queueCheck(tx: Prisma.TransactionClient, base: { orgId: string; actorId: string; jobId: string }, target: { draftId: string; inputHash: string; reviewId: string }, cloudAi: boolean) {
   const metadata = { draftId: target.draftId, inputHash: target.inputHash, status: "queued", requestedAt: new Date().toISOString() };
   await tx.activityLog.upsert({ where: { id: target.reviewId }, create: { ...base, id: target.reviewId, action: REVIEW_REQUEST, metadata }, update: { metadata } });
+  if (cloudAi) return;
   const settingsId = processingId(base.orgId, "settings");
   const setting = await tx.activityLog.findFirst({ where: { id: settingsId, orgId: base.orgId, action: PROCESSING_SETTINGS } });
   const settings = processingSettingsSchema.parse(setting?.metadata || {});
   const requested = { ...settings, testRequestedAt: new Date().toISOString(), testDraftId: target.draftId, testSubmissionId: null };
   await tx.activityLog.upsert({ where: { id: settingsId }, create: { ...base, id: settingsId, action: PROCESSING_SETTINGS, metadata: requested }, update: { metadata: requested } });
 }
+export const maxDuration = 60;
+
 export async function POST(request: Request) {
   if (request.headers.get("origin") !== new URL(request.url).origin) return NextResponse.json({ error: "Invalid request origin." }, { status: 403 });
   let auth;
@@ -43,8 +46,10 @@ export async function POST(request: Request) {
   const parsed = schema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return NextResponse.json({ error: "Check the fields and required confirmations." }, { status: 400 });
   const body = parsed.data;
+  const cloudAi = typeof process !== "undefined" && Boolean(process.env?.GEMINI_API_KEY?.trim());
+  let result: Record<string, unknown>;
   try {
-    const result = await prisma.$transaction(async (tx) => {
+    result = await prisma.$transaction(async (tx) => {
       const context = await loadContentReview(auth.orgId, body.draftId, tx);
       if (!context || context.inputHash !== body.inputHash || context.superseded) throw new Error("This version changed or was replaced. Reload before continuing.");
       if (body.action === "locks") {
@@ -65,7 +70,7 @@ export async function POST(request: Request) {
         if (body.check) {
           const saved = await loadContentReview(auth.orgId, version.id, tx);
           if (saved && !saved.voicePending) {
-            await queueCheck(tx, base, saved);
+            await queueCheck(tx, base, saved, cloudAi);
             return { draftId: version.id, queued: true };
           }
         }
@@ -75,7 +80,7 @@ export async function POST(request: Request) {
       if (body.action === "check") {
         if (context.review?.status === "completed" && context.review.policyVersion === 3) return { alreadyChecked: true };
         if (context.review?.status === "running" && Date.now() - new Date(context.review.startedAt || "").getTime() < 20 * 60000) return { queued: true };
-        await queueCheck(tx, base, context);
+        await queueCheck(tx, base, context, cloudAi);
         return { queued: true };
       }
       if (!canApproveContent(context.inputHash, context.review, context.superseded, context.voicePending) || postedCopyChecks(context.draft).some((finding) => finding.severity === "blocker")) throw new Error("A completed review with no blocking findings is required.");
@@ -83,9 +88,19 @@ export async function POST(request: Request) {
       if (!context.approvedAt) await tx.activityLog.create({ data: { ...base, action: REVIEW_APPROVAL, metadata: { draftId: context.draftId, inputHash: context.inputHash, reviewId: context.reviewId, factsChecked: true, photosCleared: true, resolution: body.resolution } } });
       return { approved: true };
     }, { isolationLevel: "Serializable", timeout: 20000 });
-    return NextResponse.json({ ok: true, ...result });
   } catch (error) {
     const message = error instanceof Error && !('code' in error) ? error.message : "The version changed or could not be saved. Reload and retry.";
     return NextResponse.json({ error: message }, { status: 409 });
   }
+  if (cloudAi && result.queued === true) {
+    const targetDraftId = typeof result.draftId === "string" ? result.draftId : body.draftId;
+    try {
+      const { runCloudContentReview } = await import("@/lib/cloud-ai/runner");
+      const reviewed = await runCloudContentReview(auth.orgId, targetDraftId);
+      return NextResponse.json({ ok: true, ...result, cloudReviewed: true, reviewStatus: reviewed.status, passed: reviewed.passed, reviewError: reviewed.error ?? null });
+    } catch {
+      return NextResponse.json({ ok: true, ...result, cloudReviewed: false, reviewStatus: "failed", passed: false, reviewError: "Google AI Studio check could not finish. Try checking again." });
+    }
+  }
+  return NextResponse.json({ ok: true, ...result });
 }

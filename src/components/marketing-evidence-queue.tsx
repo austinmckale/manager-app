@@ -5,19 +5,25 @@ import { useRouter } from "next/navigation";
 import type { loadHeldSubmissions } from "@/lib/marketing-evidence-store";
 
 type Item = Awaited<ReturnType<typeof loadHeldSubmissions>>[number];
-function HeldSubmission({ item }: { item: Item }) {
+function HeldSubmission({ item, cloudAi = false }: { item: Item; cloudAi?: boolean }) {
   const router = useRouter();
   const [notes, setNotes] = useState(item.ownerNotes);
   const [postType, setPostType] = useState(item.postType);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   async function retry() {
-    setBusy(true); setMessage("");
+    setBusy(true); setMessage(cloudAi ? "Saving context and re-running Google AI Studio…" : "");
     try {
-      const response = await fetch("/api/marketing/evidence", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: item.id, ownerNotes: notes, postType }), signal: AbortSignal.timeout(20000) });
+      const response = await fetch("/api/marketing/evidence", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: item.id, ownerNotes: notes, postType }), signal: AbortSignal.timeout(cloudAi ? 65000 : 20000) });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Could not save context.");
-      setMessage(result.queued ? "Context saved. One test of this submission is queued, even if automatic processing is off." : "Context saved. Choose Hybrid or Ollama in the processing settings to retry AI checks."); router.refresh();
+      if (result.cloudRan && result.draftId) {
+        setMessage("Draft ready! Opening review…");
+        router.push(`/marketing/review/${result.draftId}`);
+        router.refresh();
+        return;
+      }
+      setMessage(result.cloudRan ? (result.error || "Google AI Studio checked again — review any remaining issues above.") : result.queued ? "Context saved. One test of this submission is queued, even if automatic processing is off." : "Context saved. Choose Hybrid or Ollama in the processing settings to retry AI checks."); router.refresh();
     } catch (error) { setMessage(error instanceof Error ? error.message : "Could not save context."); }
     finally { setBusy(false); }
   }
@@ -36,6 +42,6 @@ function HeldSubmission({ item }: { item: Item }) {
     <p role="status" className="mt-2 text-sm">{message}</p>
   </article>;
 }
-export function MarketingEvidenceQueue({ items }: { items: Item[] }) {
-  return <section className="space-y-3" aria-label="Submissions needing context"><h2 className="font-semibold">Submissions needing context</h2><p className="text-sm text-slate-600">Each photo is checked before writing. Irrelevant images, conflicting notes or unsupported claims hold the submission here.</p>{items.length ? items.map((item) => <HeldSubmission key={item.id} item={item} />) : <p className="rounded-xl border p-4 text-sm">No submissions are held for context.</p>}</section>;
+export function MarketingEvidenceQueue({ items, cloudAi = false }: { items: Item[]; cloudAi?: boolean }) {
+  return <section className="space-y-3" aria-label="Submissions needing context"><h2 className="font-semibold">Submissions needing context</h2><p className="text-sm text-slate-600">Each photo is checked before writing. Irrelevant images, conflicting notes or unsupported claims hold the submission here.</p>{items.length ? items.map((item) => <HeldSubmission key={item.id} item={item} cloudAi={cloudAi} />) : <p className="rounded-xl border p-4 text-sm">No submissions are held for context.</p>}</section>;
 }

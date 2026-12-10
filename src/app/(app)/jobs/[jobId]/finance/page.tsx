@@ -6,6 +6,7 @@ import {
     convertEstimateToInvoiceAction,
     createChangeOrderAction,
     createEstimateAction,
+    quickCloseJobAction,
     sendInvoiceAction,
     updateJobStatusAction,
 } from "@/app/(app)/actions";
@@ -152,9 +153,8 @@ export default async function FinancePage({
                     <button type="submit" className="w-full rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white">Update Status</button>
                 </form>
                 {job.status !== "COMPLETED" && job.status !== "PAID" ? (
-                    <form action={updateJobStatusAction} className="mt-3">
+                    <form action={quickCloseJobAction} className="mt-3">
                         <input type="hidden" name="jobId" value={job.id} />
-                        <input type="hidden" name="status" value="COMPLETED" />
                         <button
                             type="submit"
                             className="w-full rounded-xl border-2 border-rose-200 bg-rose-50 px-4 py-2.5 text-sm font-semibold text-rose-700 hover:bg-rose-100 transition-colors"

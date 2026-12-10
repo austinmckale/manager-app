@@ -16,6 +16,7 @@ import {
   isDemoMode,
 } from "@/lib/demo";
 import { prisma } from "@/lib/prisma";
+import { getArchivedLeadIds } from "@/lib/leads";
 
 function getMergedDemoAssignments() {
   const runtime = listDemoRuntimeAssignments();
@@ -289,12 +290,17 @@ export async function getTodayOpsSummary(params: { orgId: string; userId: string
         createdAt: { lt: receiptCutoff },
       },
     }),
-    prisma.lead.count({
-      where: {
-        orgId: params.orgId,
-        stage: LeadStage.NEW,
-      },
-    }),
+    (async () => {
+      const archivedIds = [...(await getArchivedLeadIds(params.orgId))];
+      return prisma.lead.count({
+        where: {
+          orgId: params.orgId,
+          stage: LeadStage.NEW,
+          jobId: null,
+          ...(archivedIds.length ? { id: { notIn: archivedIds } } : {}),
+        },
+      });
+    })(),
   ]);
 
   return {
