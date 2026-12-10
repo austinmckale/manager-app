@@ -17,7 +17,7 @@ test('both Ryan addresses share client identity policy; unrelated addresses do n
   for (const email of emails) assert.equal(policy.isClientPortalEmail(` ${email.toUpperCase()} `), true);
   for (const email of [null, 'someone@gmail.com', 'ryanran321@gmail.com.attacker.test']) assert.equal(policy.isClientPortalEmail(email), false);
 });
-function portal({ email = emails[0], confirmed = true, error = null, job = { id: 'job', orgId: 'org' }, revoked = false, invites = ['40000000-0000-4000-8000-000000000001'] } = {}) {
+function portal({ email = emails[0], confirmed = true, error = null, job = { id: 'job', orgId: 'org' }, revoked = false, invites = ['40000000-0000-4000-8000-000000000001'], fileAssetCount = 0 } = {}) {
   const queries = [];
   const writes = [];
   const mod = load('src/lib/client-portal.ts', {
@@ -29,7 +29,7 @@ function portal({ email = emails[0], confirmed = true, error = null, job = { id:
       uploadInviteToken: (id) => `${id}.signature`,
       resolveUploadInvite: async (token) => invites.includes(token.split('.')[0]) ? { id: token.split('.')[0], orgId: 'org', jobId: 'job', expiresAt: '2026-12-15T00:00:00.000Z' } : null,
     },
-    '@/lib/prisma': { prisma: { job: { findFirst: async () => job }, activityLog: {
+    '@/lib/prisma': { prisma: { job: { findFirst: async () => job }, fileAsset: { count: async () => fileAssetCount }, activityLog: {
       findMany: async (query) => {
         queries.push(query);
         if (query.where.action === 'field.invite.created') return [{ id: '40000000-0000-4000-8000-000000000001' }];
@@ -62,6 +62,11 @@ test('membership survives an expired upload link and stays inside its organizati
   const denied = portal();
   assert.equal(await denied.readClientMembership('stranger@example.com'), null);
   assert.equal(denied.queries.length, 0);
+  const full = portal({ fileAssetCount: 250 });
+  const rotatedMembership = await full.readClientMembership(emails[0]);
+  const rotated = await full.ensurePortalUpload(rotatedMembership);
+  assert.equal(rotated.invite.id, '50000000-0000-4000-8000-000000000002');
+  assert.ok(rotated.historyInviteIds.includes(rotatedMembership.inviteId));
 });
 test('revoking portal access uses the authenticated organization, not a supplied email', async () => {
   const h = portal();

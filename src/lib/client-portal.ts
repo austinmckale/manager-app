@@ -14,6 +14,8 @@ const accessSchema = z.object({
   activeInviteId: z.string().uuid().optional(),
 });
 
+const PORTAL_INVITE_ROTATE_AT = 250;
+
 export type ClientMembership = {
   id: string;
   orgId: string;
@@ -85,7 +87,13 @@ export async function ensurePortalUpload(membership: ClientMembership) {
   for (const id of candidates) {
     const invite = await resolveUploadInvite(uploadInviteToken(id));
     if (invite && invite.orgId === membership.orgId && invite.jobId === membership.jobId) {
-      return { token: uploadInviteToken(id), invite, historyInviteIds: membership.historyInviteIds };
+      const usedPhotos =
+        typeof prisma.fileAsset?.count === "function"
+          ? await prisma.fileAsset.count({ where: { tags: { has: `intake:${id}` }, job: { orgId: membership.orgId } } })
+          : 0;
+      if (usedPhotos < PORTAL_INVITE_ROTATE_AT) {
+        return { token: uploadInviteToken(id), invite, historyInviteIds: membership.historyInviteIds };
+      }
     }
   }
   const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();

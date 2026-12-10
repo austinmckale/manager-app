@@ -192,28 +192,38 @@ export function CrewVoiceRecorder({
   }
 
   return (
-    <section className="mt-5 rounded-2xl border border-[#b4411b]/25 bg-white p-4">
-      <h2 className="font-semibold">Tell us about the job</h2>
-      <p className="mt-1 text-sm text-slate-600">Talk into the notes box below to see and fix your words as you go. You can also attach a voice recording.</p>
-      {children}
+    <section className="space-y-3">
       <button
         type="button"
         disabled={disabled || requesting}
         onClick={() => (recording ? recorder.current?.stop() : void start())}
-        className={`mt-3 w-full rounded-xl px-4 py-4 font-semibold text-white disabled:opacity-50 ${recording ? "bg-red-700" : "bg-[#b4411b]"}`}
+        className={`flex min-h-12 w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold transition-colors disabled:opacity-50 ${
+          recording ? "bg-red-600 text-white" : "bg-stone-900 text-white hover:bg-stone-800"
+        }`}
       >
-        {requesting ? "Opening microphone…" : recording ? `■ Stop recording (${formatElapsed(elapsed)})` : value ? "● Record again" : "● Record a voice note"}
+        {recording ? (
+          <svg viewBox="0 0 16 16" className="h-4 w-4 shrink-0 fill-current" aria-hidden="true">
+            <rect x="3.5" y="3.5" width="9" height="9" rx="1.5" />
+          </svg>
+        ) : (
+          <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0 fill-none stroke-current" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="9" y="2" width="6" height="11" rx="3" />
+            <path d="M5 10a7 7 0 0 0 14 0" />
+            <line x1="12" x2="12" y1="17" y2="21" />
+          </svg>
+        )}
+        <span>{requesting ? "Opening microphone…" : recording ? `Stop recording (${formatElapsed(elapsed)})` : value ? "Re-record voice note" : "Record voice note"}</span>
       </button>
       {recording ? (
-        <div role="status" className="mt-3 rounded-xl border border-red-200 bg-red-50 p-3">
-          <div className="flex items-center justify-between gap-2 text-sm font-semibold text-red-800">
+        <div role="status" className="rounded-xl border border-red-200 bg-red-50 p-3">
+          <div className="flex items-center justify-between gap-2 text-xs font-semibold text-red-800">
             <span className="inline-flex items-center gap-2">
-              <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-red-600" aria-hidden="true" />
-              Listening… speak clearly
+              <span className="h-2 w-2 animate-pulse rounded-full bg-red-600" aria-hidden="true" />
+              Listening… describe job & town
             </span>
             <span className="tabular-nums">{formatElapsed(elapsed)} / 1:30</span>
           </div>
-          <div className="mt-2.5 flex h-8 items-end gap-1" aria-hidden="true">
+          <div className="mt-2.5 flex h-7 items-end gap-1" aria-hidden="true">
             {Array.from({ length: METER_BARS }, (_, index) => {
               const weight = 0.45 + 0.55 * Math.sin(((index + 1) / (METER_BARS + 1)) * Math.PI);
               const pct = Math.max(14, Math.min(100, Math.round((level || 0.18) * weight * 100)));
@@ -226,19 +236,21 @@ export function CrewVoiceRecorder({
               );
             })}
           </div>
-          <p className="mt-2 text-xs text-red-700">Tap Stop when you&apos;re done. Up to 90 seconds.</p>
         </div>
       ) : null}
       {value && !recording ? (
-        <div className="mt-3">
+        <div className="rounded-xl border border-stone-200 bg-stone-50 p-3">
           <audio controls src={value.dataUrl} className="w-full" />
-          <button type="button" disabled={disabled} onClick={() => onChange(null)} className="mt-2 text-xs text-slate-500 underline">
-            Remove recording
-          </button>
-          <p className="mt-2 text-xs text-slate-500">Recording attached. It transcribes automatically after upload. Add any extra notes in the box above.</p>
+          <div className="mt-2 flex items-center justify-between gap-2">
+            <span className="text-xs text-stone-500">Voice note attached · transcribes automatically</span>
+            <button type="button" disabled={disabled} onClick={() => onChange(null)} className="text-xs font-medium text-stone-600 underline">
+              Remove
+            </button>
+          </div>
         </div>
       ) : null}
-      {error ? <p role="alert" className="mt-2 text-sm text-red-700">{error}</p> : null}
+      {children}
+      {error ? <p role="alert" className="text-xs text-red-700">{error}</p> : null}
     </section>
   );
 }

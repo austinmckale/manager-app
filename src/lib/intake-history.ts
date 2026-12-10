@@ -77,3 +77,45 @@ export async function intakeHistoryForInvites(scope: { orgId: string; jobId: str
   });
   return buildBatches(owned, photos.filter((photo) => inviteIds.some((id) => photo.tags.includes(`intake:${id}`))));
 }
+
+export type PendingAfterJob = {
+  location: string;
+  beforeCount: number;
+  submissionId: string;
+  createdAt: string;
+};
+
+export async function pendingAfterJobs(scope: { orgId: string; jobId: string; historyInviteIds: string[] }): Promise<PendingAfterJob[]> {
+  const batches = await intakeHistoryForInvites(scope);
+  const cutoff = Date.now() - 45 * 24 * 60 * 60 * 1000;
+  const normalize = (value: string) => value.trim().toLowerCase().replace(/\s+/g, " ");
+  const hasAfter = new Set<string>();
+
+  for (const batch of batches) {
+    const key = normalize(batch.location);
+    if (!key) continue;
+    if (batch.photos.some((photo) => photo.stage === "AFTER")) {
+      hasAfter.add(key);
+    }
+  }
+
+  const pending = new Map<string, PendingAfterJob>();
+  for (const batch of batches) {
+    const location = batch.location.trim();
+    const key = normalize(location);
+    if (!key || hasAfter.has(key)) continue;
+    const createdMs = Date.parse(batch.createdAt);
+    if (Number.isFinite(createdMs) && createdMs < cutoff) continue;
+    const beforeCount = batch.photos.filter((photo) => photo.stage === "BEFORE").length;
+    if (!beforeCount) continue;
+    const existing = pending.get(key);
+    if (!existing) {
+      pending.set(key, { location, beforeCount, submissionId: batch.id, createdAt: batch.createdAt });
+    } else {
+      existing.beforeCount += beforeCount;
+    }
+    if (pending.size >= 4) break;
+  }
+
+  return [...pending.values()];
+}
