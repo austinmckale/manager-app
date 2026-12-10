@@ -11,10 +11,11 @@ export function MarketingProcessingControls({ settings, heartbeat, callsToday }:
   const [limit, setLimit] = useState(settings.dailyCallLimit);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [now, setNow] = useState(() => Date.now());
   const dirty = mode !== settings.mode || enabled !== settings.enabled || limit !== settings.dailyCallLimit;
   const checkedAt = heartbeat ? Date.parse(heartbeat.checkedAt) : Number.NaN;
-  const checkedInRecently = Number.isFinite(checkedAt) && Date.now() - checkedAt <= 5 * 60 * 1000;
-  useEffect(() => { const timer = setInterval(() => router.refresh(), 15000); return () => clearInterval(timer); }, [router]);
+  const checkedInRecently = Number.isFinite(checkedAt) && now - checkedAt <= 5 * 60 * 1000;
+  useEffect(() => { const timer = setInterval(() => { setNow(Date.now()); router.refresh(); }, 15000); return () => clearInterval(timer); }, [router]);
   async function act(action: "save" | "test") {
     setBusy(true); setMessage("");
     try {

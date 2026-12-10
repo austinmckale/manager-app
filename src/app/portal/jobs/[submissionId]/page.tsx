@@ -4,6 +4,7 @@ import { notFound, redirect } from "next/navigation";
 import { clientPortalUser, readClientMembership } from "@/lib/client-portal";
 import { intakeHistoryForInvites } from "@/lib/intake-history";
 import { photoGroups } from "@/lib/portal-submission";
+import { photoStageBadge } from "@/lib/photo-stage";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Your job upload | RHI Photos", robots: { index: false, follow: false }, referrer: "no-referrer" as const };
@@ -28,9 +29,12 @@ export default async function PortalJobPage({ params }: { params: Promise<{ subm
       {photoGroups.map((group) => {
         const photos = batch.photos.filter((photo) => (photo.stage ?? "") === group.value);
         if (!photos.length) return null;
+        const badge = photoStageBadge(group.value || null);
         return (
           <section key={group.value} className="mt-5">
-            <h2 className="text-sm font-semibold">{group.label} · {photos.length}</h2>
+            <h2 className="flex items-center gap-2 text-sm font-semibold">
+              <span className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${badge.pillClass}`}>{group.label} · {photos.length}</span>
+            </h2>
             <ul className="mt-2 grid grid-cols-2 gap-2">
               {photos.map((photo) => (
                 <li key={photo.id}>

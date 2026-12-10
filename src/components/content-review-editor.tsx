@@ -10,8 +10,9 @@ import { cosmeticFinding } from "@/lib/review-findings";
 import { postedCopyChecks } from "@/lib/copy-checks";
 import { MarketingChatHandoff } from "@/components/marketing-chat-handoff";
 import { PostPreviews } from "@/components/post-previews/post-previews";
+import { countPhotoStages, matchesStageFilter, photoStageBadge, stageCountPills, type PhotoStageFilter, type PhotoStageValue } from "@/lib/photo-stage";
 
-type Props = { cloudAi?: boolean; lockedFields?: string[]; draftId: string; jobId: string; jobName: string; originalNotes?: string; inputHash: string; initialDraft: MarketingDraft; photos: { id: string; fileName: string; url: string; description: string }[]; audio: { id: string; transcript: string; status: string }[]; review: ContentReview | null; copyFindings?: ReviewFinding[]; approvedAt: string | null; superseded: boolean; replacementDraftId?: string; voicePending: boolean; demo?: boolean };
+type Props = { cloudAi?: boolean; lockedFields?: string[]; draftId: string; jobId: string; jobName: string; originalNotes?: string; inputHash: string; initialDraft: MarketingDraft; photos: { id: string; fileName: string; url: string; description: string; stage?: PhotoStageValue }[]; audio: { id: string; transcript: string; status: string }[]; review: ContentReview | null; copyFindings?: ReviewFinding[]; approvedAt: string | null; superseded: boolean; replacementDraftId?: string; voicePending: boolean; demo?: boolean };
 type ReviewPhoto = Props["photos"][number];
 
 // Buffer posts only these two captions. Ad drafts stay in the data but are not shown or checked here.
@@ -73,6 +74,7 @@ export function ContentReviewEditor(props: Props) {
   const [resolution, setResolution] = useState("");
   const [photos, setPhotos] = useState(props.photos);
   const [photoNotes, setPhotoNotes] = useState<Record<string, string>>({});
+  const [stageFilter, setStageFilter] = useState<PhotoStageFilter>("ALL");
   const [showAllProblems, setShowAllProblems] = useState(false);
   // Captions the owner kept. AI rewrites, "Accept all fixes" and chat imports never change them.
   const [locked, setLocked] = useState<Set<PostedField>>(() => new Set((props.lockedFields ?? []).filter((field): field is PostedField => field in POSTED)));
@@ -259,6 +261,23 @@ export function ContentReviewEditor(props: Props) {
   }
 
   const visibleProblems = showAllProblems ? blockers : blockers.slice(0, 3);
+  const photoStageCounts = countPhotoStages(photos);
+  const photoStagePills = stageCountPills(photoStageCounts);
+  const stepOneHint = [photos.length > 1 ? "Photo 1 leads the post." : "", photoStagePills.map((pill) => `${pill.count} ${pill.label}`).join(" · ")].filter(Boolean).join(" · ") || undefined;
+  const nonZeroStageBuckets = [photoStageCounts.before, photoStageCounts.during, photoStageCounts.after, photoStageCounts.untagged].filter((count) => count > 0).length;
+  const firstAfterPhoto = photos.find((photo) => photo.stage === "AFTER");
+  const showAfterLeadNudge = photos[0]?.stage === "BEFORE" && Boolean(firstAfterPhoto);
+  const indexedPhotos = photos.map((photo, index) => ({ photo, index })).filter(({ photo }) => matchesStageFilter(photo.stage, stageFilter));
+  function leadWithFirstAfter() {
+    if (!firstAfterPhoto || busy || props.superseded) return;
+    const reordered = [firstAfterPhoto.id, ...photos.filter((photo) => photo.id !== firstAfterPhoto.id).map((photo) => photo.id)];
+    const assetIds = commitPhotoOrder(reordered);
+    if (!assetIds) return;
+    setDraft((current) => ({ ...current, assetIds }));
+    resetApproval();
+    setStageFilter("ALL");
+    setMessage("Moved the first After photo to Position 1. Save changes to re-check this order.");
+  }
   const caption = (field: PostedField) => {
     const on = locked.has(field);
     return <div key={field} className="mt-3 first:mt-0">
@@ -282,12 +301,36 @@ export function ContentReviewEditor(props: Props) {
     {props.demo ? <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">Example only. Saving, checks and approval are off.</p> : null}
     {props.superseded ? <p className="rounded-xl bg-amber-50 p-3 text-sm">This version was replaced. {props.replacementDraftId ? <Link className="font-semibold underline" href={`/marketing/review/${props.replacementDraftId}`}>Open the newer version</Link> : null}</p> : null}
 
-    <Step number={1} title="Photos" hint={photos.length > 1 ? "Photo 1 leads the post." : undefined}>
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">{photos.map((photo, index) => <figure key={photo.id} className="relative">
-        <img src={photo.url} alt={photo.description || `Photo ${index + 1}`} className="aspect-square w-full rounded-xl object-cover" />
-        <span className="absolute left-2 top-2 rounded-full bg-black/60 px-2 py-0.5 text-xs font-semibold text-white">{index + 1}</span>
-        {photoNotes[photo.id] ? <figcaption className="mt-1 text-xs text-slate-700">Improve: {photoNotes[photo.id]}</figcaption> : null}
-      </figure>)}</div>
+    <Step number={1} title="Photos" hint={stepOneHint}>
+      {nonZeroStageBuckets > 1 ? (
+        <div className="mb-3 flex flex-wrap gap-1.5">
+          <button type="button" onClick={() => setStageFilter("ALL")} className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${stageFilter === "ALL" ? "border-teal-800 bg-teal-50 text-teal-950" : "border-slate-300 bg-white text-slate-700"}`}>
+            All ({photos.length})
+          </button>
+          {photoStagePills.map((pill) => (
+            <button key={pill.key} type="button" onClick={() => setStageFilter(pill.key)} className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${stageFilter === pill.key ? pill.pillClass : "border-slate-300 bg-white text-slate-700"}`}>
+              {pill.label} ({pill.count})
+            </button>
+          ))}
+        </div>
+      ) : null}
+      {showAfterLeadNudge ? (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-950">
+          <span>Photo 1 is labeled Before. Posts usually perform better when a finished After photo leads.</span>
+          <button type="button" disabled={busy || props.superseded} onClick={leadWithFirstAfter} className="rounded-lg border border-amber-700 bg-white px-2.5 py-1 font-semibold text-amber-950 disabled:opacity-40">
+            Lead with first After photo
+          </button>
+        </div>
+      ) : null}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">{indexedPhotos.map(({ photo, index }) => {
+        const badge = photoStageBadge(photo.stage);
+        return <figure key={photo.id} className="relative">
+          <img src={photo.url} alt={photo.description || `Photo ${index + 1}`} className="aspect-square w-full rounded-xl object-cover" />
+          <span className="absolute left-2 top-2 rounded-full bg-black/60 px-2 py-0.5 text-xs font-semibold text-white">{index + 1}</span>
+          {badge.key !== "UNTAGGED" ? <span className={`absolute right-2 top-2 rounded-full border px-2 py-0.5 text-[11px] font-semibold shadow-sm ${badge.pillClass}`}>{badge.label}</span> : null}
+          {photoNotes[photo.id] ? <figcaption className="mt-1 text-xs text-slate-700">Improve: {photoNotes[photo.id]}</figcaption> : null}
+        </figure>;
+      })}</div>
     </Step>
 
     <Step number={2} title="Post text" hint="This is exactly what Buffer posts. Tap Keep on text you like; typing in a box keeps it too.">

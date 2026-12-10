@@ -25,6 +25,7 @@ import { bufferSelectionId } from "@/lib/publishing/buffer";
 import { BUFFER_DELIVERY } from "@/lib/publishing/buffer-delivery";
 import { isDashboardOwnerEmail } from "@/lib/client-portal-policy";
 import { geminiModelLabel, isGeminiConfigured } from "@/lib/cloud-ai/gemini";
+import { isBeforeOnlySubmission, photoStageBadge, stageCountPills } from "@/lib/photo-stage";
 
 export const dynamic = "force-dynamic";
 
@@ -66,15 +67,38 @@ function cardHref(card: InboxCardModel, tests: boolean, jobId: string, owner: bo
   return inboxQuery({ tests, jobId, open: card.id, hash: card.action === "notes" ? "#submission-notes" : "#submission-editor" });
 }
 
-function InboxCard({ card, tests, jobId, owner, thumbs }: { card: InboxCardModel; tests: boolean; jobId: string; owner: boolean; thumbs: { id: string; url: string; name: string }[] }) {
+function InboxCard({ card, tests, jobId, owner, thumbs }: { card: InboxCardModel; tests: boolean; jobId: string; owner: boolean; thumbs: { id: string; url: string; name: string; stage: "BEFORE" | "DURING" | "AFTER" | null }[] }) {
   const when = new Date(card.submittedAt).toLocaleString("en-US", { timeZone: "America/New_York", dateStyle: "medium", timeStyle: "short" });
+  const stagePills = stageCountPills(card.stageCounts);
+  const beforeOnly = isBeforeOnlySubmission(card.stageCounts);
   return <article className="rounded-2xl border border-slate-300 bg-white p-3">
     <div className="flex gap-3">
-      <div className="flex shrink-0 gap-1">{thumbs.length ? thumbs.map((thumb) => thumb.url ? <img key={thumb.id} src={thumb.url} alt="" className="h-16 w-16 rounded-lg object-cover" /> : <div key={thumb.id} className="flex h-16 w-16 items-center justify-center rounded-lg bg-slate-100 text-center text-[10px] font-medium text-slate-800">No preview</div>) : <div className="flex h-16 w-16 items-center justify-center rounded-lg bg-slate-100 text-center text-[10px] font-medium text-slate-800">No photo</div>}</div>
+      <div className="flex shrink-0 gap-1">{thumbs.length ? thumbs.map((thumb) => {
+        const badge = photoStageBadge(thumb.stage);
+        return thumb.url ? (
+          <div key={thumb.id} className="relative h-16 w-16 shrink-0">
+            <img src={thumb.url} alt="" className="h-16 w-16 rounded-lg object-cover" />
+            {badge.short ? <span title={badge.label} className={`absolute bottom-1 left-1 rounded px-1 py-0.5 text-[10px] font-bold leading-none shadow-sm ${badge.thumbBadgeClass}`}>{badge.short}</span> : null}
+          </div>
+        ) : (
+          <div key={thumb.id} className="relative flex h-16 w-16 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-center text-[10px] font-medium text-slate-800">
+            No preview
+            {badge.short ? <span title={badge.label} className={`absolute bottom-1 left-1 rounded px-1 py-0.5 text-[10px] font-bold leading-none shadow-sm ${badge.thumbBadgeClass}`}>{badge.short}</span> : null}
+          </div>
+        );
+      }) : <div className="flex h-16 w-16 items-center justify-center rounded-lg bg-slate-100 text-center text-[10px] font-medium text-slate-800">No photo</div>}</div>
       <div className="min-w-0">
         <h3 className="font-semibold text-slate-900">{card.title}</h3>
         <p className="text-sm text-slate-800">{card.place && card.jobLabel !== card.title ? `${card.jobLabel} · ` : ""}{when} Eastern · {card.photoCount} {card.photoCount === 1 ? "photo" : "photos"}</p>
-        <p className="mt-1 inline-flex rounded-full bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-900">{card.test ? "Test upload · " : ""}{card.statusLabel}</p>
+        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+          <p className="inline-flex rounded-full bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-900">{card.test ? "Test upload · " : ""}{card.statusLabel}</p>
+          {stagePills.map((pill) => (
+            <span key={pill.key} className={`inline-flex rounded-full border px-2 py-0.5 text-xs font-semibold ${pill.pillClass}`}>
+              {pill.count} {pill.label}
+            </span>
+          ))}
+          {beforeOnly ? <span className="inline-flex rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-950">Before only · waiting on After</span> : null}
+        </div>
       </div>
     </div>
     <p className="mt-2 text-sm text-slate-800">{card.summary || "No note or transcript is saved."}</p>
@@ -179,7 +203,7 @@ export default async function MarketingPage({ searchParams }: { searchParams: Pr
       {jobFilter ? <Link href={inboxQuery({ tests: showTests })} className="font-semibold text-slate-900 underline">Show every submission</Link> : null}
       {!showTests && hiddenTests > 0 ? <p className="text-slate-800">{hiddenTests} marked test {hiddenTests === 1 ? "upload is" : "uploads are"} hidden.</p> : null}
     </div>
-    {pageCards.length ? <div className="space-y-3">{pageCards.map((card) => <InboxCard key={card.id} card={card} tests={showTests} jobId={jobFilter} owner={owner} thumbs={card.photoIds.slice(0, 4).map((id) => { const photo = photos.get(id); return { id, url: photo ? signedUrls.get(photo.storageKey) ?? "" : "", name: photo?.fileName ?? "Photo" }; })} />)}</div> : <section className="rounded-2xl border border-dashed border-slate-400 p-6"><h3 className="font-semibold text-slate-900">{listed.length ? "No submissions on this page." : "No submissions in this view."}</h3><p className="mt-2 text-sm text-slate-800">Uploads with a note show up here. Marked test uploads stay hidden until you ask for them.</p></section>}
+    {pageCards.length ? <div className="space-y-3">{pageCards.map((card) => <InboxCard key={card.id} card={card} tests={showTests} jobId={jobFilter} owner={owner} thumbs={card.photoIds.slice(0, 4).map((id) => { const photo = photos.get(id); return { id, url: photo ? signedUrls.get(photo.storageKey) ?? "" : "", name: photo?.fileName ?? "Photo", stage: photo?.stage ?? null }; })} />)}</div> : <section className="rounded-2xl border border-dashed border-slate-400 p-6"><h3 className="font-semibold text-slate-900">{listed.length ? "No submissions on this page." : "No submissions in this view."}</h3><p className="mt-2 text-sm text-slate-800">Uploads with a note show up here. Marked test uploads stay hidden until you ask for them.</p></section>}
     <div className="flex justify-between text-sm font-semibold">{page > 1 ? <Link href={inboxQuery({ tests: showTests, jobId: jobFilter, page: page - 1 })} className="text-slate-900 underline">Previous</Link> : <span />}{page * pageSize < listed.length ? <Link href={inboxQuery({ tests: showTests, jobId: jobFilter, page: page + 1 })} className="text-slate-900 underline">Next</Link> : null}</div>
   </div>;
 }

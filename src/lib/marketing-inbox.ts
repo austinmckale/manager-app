@@ -25,6 +25,7 @@ export type InboxPhotoInput = {
   description: string;
   tags: string[];
   onWebsite: boolean;
+  stage?: "BEFORE" | "DURING" | "AFTER" | null;
 };
 
 export type InboxLogInput = {
@@ -55,6 +56,7 @@ export type InboxCardModel = {
   photoIds: string[];
   photoCount: number;
   websitePhotoCount: number;
+  stageCounts: { before: number; during: number; after: number; untagged: number };
 };
 
 const idSchema = z.string().uuid();
@@ -237,6 +239,16 @@ export function buildInboxCards(photos: InboxPhotoInput[], logs: InboxLogInput[]
     const markedNote = packs.some((log) => meta(log.metadata)?.isTest === true) || receipts.some((log) => meta(log.metadata)?.isTest === true) || isMarkedTestText(note);
     const test = submissionId ? markedNote : photoNotes.length > 0 && photoNotes.every((value) => isMarkedTestText(value));
     const status = derive({ note, transcript, voice: voiceState, generation: generationStatus, draft: Boolean(draft), approved, buffer: draftLog ? bufferDelivery(logs, draftLog.id) : null });
+    const stageCounts = items.reduce(
+      (counts, photo) => {
+        if (photo.stage === "BEFORE") counts.before += 1;
+        else if (photo.stage === "DURING") counts.during += 1;
+        else if (photo.stage === "AFTER") counts.after += 1;
+        else counts.untagged += 1;
+        return counts;
+      },
+      { before: 0, during: 0, after: 0, untagged: 0 },
+    );
     cards.push({
       id,
       jobId: first.jobId,
@@ -254,6 +266,7 @@ export function buildInboxCards(photos: InboxPhotoInput[], logs: InboxLogInput[]
       photoIds,
       photoCount: items.length,
       websitePhotoCount: items.filter((photo) => photo.onWebsite).length,
+      stageCounts,
     });
   }
   return cards.sort(compareInbox);

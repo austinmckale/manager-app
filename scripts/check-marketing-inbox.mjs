@@ -140,3 +140,17 @@ test("an explicit test flag is remembered even when the note has no TEST prefix"
   assert.equal(inbox.isMarkedTestText("Finished the patio"), false);
   assert.equal(inbox.isMarkedTestText("TEST microphone"), true);
 });
+
+test("stageCounts tracks Before, In progress, After and untagged photos per submission", () => {
+  const cards = inbox.buildInboxCards([
+    photo({ id: photoA, stage: "BEFORE" }),
+    photo({ id: "20000000-0000-4000-8000-000000000003", stage: "DURING" }),
+    photo({ id: "20000000-0000-4000-8000-000000000004", stage: "AFTER" }),
+    photo({ id: "20000000-0000-4000-8000-000000000005", stage: null }),
+    photo({ id: photoB, tags: [`submission:${submissionB}`] }),
+  ], []);
+  const mixed = cards.find((card) => card.id === submissionA);
+  const plain = cards.find((card) => card.id === submissionB);
+  assert.deepEqual({ ...mixed.stageCounts }, { before: 1, during: 1, after: 1, untagged: 1 });
+  assert.deepEqual({ ...plain.stageCounts }, { before: 0, during: 0, after: 0, untagged: 1 });
+});

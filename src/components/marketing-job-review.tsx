@@ -8,6 +8,7 @@ import Link from "next/link";
 import { readDemoPacks, saveDemoPack } from "@/lib/saved-marketing";
 import { ARCHIVED_PHOTO_TAG, canPublishPhoto, marketingDraftSchema, prepareMarketingDraft, type MarketingDraft } from "@/lib/marketing";
 import { campaignUrl, downloadBlob, exportMarketingPack } from "@/lib/client/marketing-export";
+import { countPhotoStages, matchesStageFilter, photoStageBadge, stageCountPills, type PhotoStageFilter } from "@/lib/photo-stage";
 
 type Photo = { id: string; fileName: string; url: string; description: string; stage: "BEFORE" | "DURING" | "AFTER" | null; area: string | null; tags: string[]; mimeType: string | null; published: boolean; updatedAt: string };
 type Props = { jobId: string; jobName: string; unsorted: boolean; photos: Photo[]; jobs: { id: string; jobName: string }[]; initialDraft?: MarketingDraft; demo?: boolean; demoDraftId?: string; savedPackId?: string; batchLabel?: string; submittedNote?: string };
@@ -45,6 +46,7 @@ export function MarketingJobReview({ jobId, jobName, unsorted, photos, jobs, ini
   const [targetJob, setTargetJob] = useState("");
   const [dirty, setDirty] = useState(false);
   const [savedId, setSavedId] = useState(savedPackId ?? "");
+  const [stageFilter, setStageFilter] = useState<PhotoStageFilter>("ALL");
   useEffect(() => {
     if (!demo || !demoDraftId) return;
     void Promise.resolve().then(() => {
@@ -71,6 +73,10 @@ export function MarketingJobReview({ jobId, jobName, unsorted, photos, jobs, ini
   const chosen = photos.filter((photo) => selected.includes(photo.id));
   const activeIds = chosen.map((photo) => photo.id);
   const ready = chosen.length > 0;
+  const stageCounts = countPhotoStages(photos);
+  const stagePills = stageCountPills(stageCounts);
+  const afterPhotoIds = photos.filter((photo) => photo.stage === "AFTER").map((photo) => photo.id);
+  const visiblePhotos = photos.filter((photo) => matchesStageFilter(photo.stage, stageFilter));
   const button = "inline-flex min-h-11 items-center justify-center rounded-xl border-2 border-slate-900 bg-white px-3 py-2 text-sm font-semibold text-slate-900 disabled:cursor-not-allowed disabled:border-slate-300 disabled:text-slate-600";
   const primary = "inline-flex min-h-11 items-center justify-center rounded-xl bg-teal-900 px-3 py-2 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-700";
   const validDraft = () => {
@@ -94,16 +100,27 @@ export function MarketingJobReview({ jobId, jobName, unsorted, photos, jobs, ini
   }
 
   return <section id="submission-editor" className="rounded-2xl border border-slate-300 bg-white p-4">
-    <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="text-lg font-semibold text-slate-900">{batchLabel ?? (unsorted ? "Unsorted photos" : jobName)}</h3><p className="mt-1 text-sm text-slate-800">{chosen.length} selected. Choose the photos for this caption.</p></div><button type="button" className={button} disabled={busy} onClick={() => { setSelected(chosen.length === photos.length ? [] : photos.map((photo) => photo.id)); setDirty(true); }}>{chosen.length === photos.length ? "Clear selection" : "Select all"}</button></div>
+    <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="text-lg font-semibold text-slate-900">{batchLabel ?? (unsorted ? "Unsorted photos" : jobName)}</h3><p className="mt-1 text-sm text-slate-800">{chosen.length} selected. Choose the photos for this caption.</p></div><div className="flex flex-wrap gap-2">{afterPhotoIds.length > 0 && afterPhotoIds.length < photos.length ? <button type="button" className={button} disabled={busy} onClick={() => { setSelected(afterPhotoIds); setDirty(true); }}>Select all After ({afterPhotoIds.length})</button> : null}<button type="button" className={button} disabled={busy} onClick={() => { setSelected(chosen.length === photos.length ? [] : photos.map((photo) => photo.id)); setDirty(true); }}>{chosen.length === photos.length ? "Clear selection" : "Select all"}</button></div></div>
     {submittedNote ? <p id="submission-notes" className="mt-3 whitespace-pre-wrap text-sm text-slate-800">{submittedNote}</p> : <p id="submission-notes" className="mt-3 text-sm text-slate-800">No note or transcript is saved with these photos.</p>}
+    {stagePills.length > 0 ? <div className="mt-3 flex flex-wrap gap-1.5">
+      <button type="button" onClick={() => setStageFilter("ALL")} className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${stageFilter === "ALL" ? "border-teal-800 bg-teal-50 text-teal-950" : "border-slate-300 bg-white text-slate-700"}`}>All ({photos.length})</button>
+      {stagePills.map((pill) => <button key={pill.key} type="button" onClick={() => setStageFilter(pill.key)} className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${stageFilter === pill.key ? pill.pillClass : "border-slate-300 bg-white text-slate-700"}`}>{pill.label} ({pill.count})</button>)}
+    </div> : null}
     <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
-      {photos.map((photo) => <article key={photo.id} className={`min-w-0 rounded-xl border p-2 ${selected.includes(photo.id) ? "border-teal-800 bg-teal-50" : "border-slate-300"}`}>
+      {visiblePhotos.map((photo) => {
+        const badge = photoStageBadge(photo.stage);
+        return <article key={photo.id} className={`min-w-0 rounded-xl border p-2 ${selected.includes(photo.id) ? "border-teal-800 bg-teal-50" : "border-slate-300"}`}>
         <label className="block cursor-pointer"><span className="mb-2 flex items-center gap-2 text-xs font-medium text-slate-900"><input type="checkbox" checked={selected.includes(photo.id)} disabled={busy} onChange={() => { setSelected((ids) => ids.includes(photo.id) ? ids.filter((id) => id !== photo.id) : [...ids, photo.id]); setDirty(true); }} /><span>{photo.published ? "On the website" : photo.tags.includes(ARCHIVED_PHOTO_TAG) ? "Archived" : "Not on the website"}</span></span>
           {photo.url && /^image\/(jpeg|png|webp|gif|avif)$/.test(photo.mimeType ?? "") ? <img src={photo.url} alt={photo.description || "Job photo"} className="aspect-square w-full rounded-lg object-cover" /> : <div className="flex aspect-square items-center justify-center rounded-lg bg-slate-100 p-2 text-center text-xs text-slate-800">{photo.url ? "Preview unavailable. Convert to JPG before website use." : "Photo link unavailable. Refresh to retry."}</div>}
         </label>
-        <p className="mt-2 truncate text-xs text-slate-800" title={photo.fileName}>{photo.fileName}</p><p className="text-xs text-slate-800">{photo.stage === "AFTER" ? "Finished work" : photo.stage === "BEFORE" ? "Before" : photo.stage === "DURING" ? "In progress" : "Stage needs review"}{photo.tags.includes("analysis:local-ai") ? " · AI suggestion" : ""}</p>
+        <p className="mt-2 truncate text-xs text-slate-800" title={photo.fileName}>{photo.fileName}</p>
+        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+          <span className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${badge.pillClass}`}>{photo.stage === "AFTER" ? "Finished work" : badge.label}</span>
+          {photo.tags.includes("analysis:local-ai") ? <span className="text-[11px] font-medium text-slate-600">AI suggestion</span> : null}
+        </div>
         <PhotoDetails key={photo.updatedAt} photo={photo} onSaved={() => router.refresh()} />
-      </article>)}
+      </article>;
+      })}
     </div>
     {editorOpen ? <div className="mt-5 space-y-4 border-t border-slate-200 pt-5">
       <div><h4 className="font-semibold text-slate-900">Facebook and Google Business</h4><p className="mt-1 text-sm text-slate-800">Saving a caption does not approve it or publish it. A photo on the website is not a social post.</p></div>
