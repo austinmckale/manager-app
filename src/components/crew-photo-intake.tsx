@@ -8,8 +8,24 @@ import { CrewInstallHelp } from "@/components/crew-install-help";
 import Link from "next/link";
 import { CrewVoiceRecorder, type CrewVoiceNote } from "@/components/crew-voice-note";
 
-type Photo = { id: string; fileName: string; dataUrl: string };
-type Draft = { submissionId: string; location: string; description: string; stage: "BEFORE" | "DURING" | "AFTER" | ""; photos: Photo[]; voice?: CrewVoiceNote | null };
+const photoGroups = [
+  { value: "", label: "Not sure" },
+  { value: "BEFORE", label: "Before" },
+  { value: "DURING", label: "In progress" },
+  { value: "AFTER", label: "After" },
+] as const;
+type PhotoStage = (typeof photoGroups)[number]["value"];
+type Photo = { id: string; fileName: string; dataUrl: string; stage?: PhotoStage };
+type Draft = {
+  submissionId: string;
+  location: string;
+  description: string;
+  stage: PhotoStage;
+  photos: Photo[];
+  voice?: CrewVoiceNote | null;
+  photosSent?: number;
+  voiceSent?: boolean;
+};
 const emptyDraft = (): Draft => ({ submissionId: crypto.randomUUID(), location: "", description: "", stage: "", photos: [] });
 let connection: ReturnType<typeof openDB> | undefined;
 const database = () => connection ??= openDB("rhi-crew-photo-drafts", 1, { upgrade(db) { db.createObjectStore("drafts"); } });
@@ -49,21 +65,21 @@ export function CrewPhotoIntake({ token, preview = false, packs = [], jobsHref, 
       await write;
     }
   }
-  function edit(field: "location" | "description" | "stage", value: string) {
-    const next = { ...draftRef.current, [field]: value } as Draft;
-    void save(next).catch(() => setError("Could not save this draft on your device. Keep the screen open and keep your originals."));
+  function edit(changes: Partial<Draft>) {
+    void save({ ...draftRef.current, ...changes }).catch(() => setError("Could not save this draft on your device. Keep the screen open and keep your originals."));
   }
   async function add(files: FileList | null) {
     if (!files?.length || busy || !loaded) return;
-    if (draftRef.current.photos.length + files.length > 12) { setError("Send up to 12 photos at a time, then add another batch."); return; }
+    if ((draftRef.current.photosSent ?? 0) + draftRef.current.photos.length + files.length > 12) { setError("Send up to 12 photos at a time, then add another batch."); return; }
     setBusy(true); setError(""); setSent(0);
+    const stage = draftRef.current.stage;
     const failed: string[] = [];
     try {
       for (const original of Array.from(files)) {
         try {
           setMessage(`Preparing ${original.name}…`);
           const photo = await preparePhoto(original);
-          await save({ ...draftRef.current, photos: [...draftRef.current.photos, { id: crypto.randomUUID(), fileName: photo.name, dataUrl: await dataUrl(photo) }] });
+          await save({ ...draftRef.current, photos: [...draftRef.current.photos, { id: crypto.randomUUID(), fileName: photo.name, dataUrl: await dataUrl(photo), stage }] });
         } catch { failed.push(original.name); }
       }
       setMessage(`${draftRef.current.photos.length} photo${draftRef.current.photos.length === 1 ? "" : "s"} ready to send.`);
@@ -71,36 +87,57 @@ export function CrewPhotoIntake({ token, preview = false, packs = [], jobsHref, 
     } finally { setBusy(false); }
   }
   async function send() {
-    if (busy || recordingVoice || !draft.photos.length) return;
+    if (busy || recordingVoice || (!draft.photos.length && !draft.photosSent)) return;
     if (preview) { setError("This is the preview. Use Ryan’s live upload link to send real photos."); return; }
-    setBusy(true); setError(""); setSent(0);
+    setBusy(true);
+    setError("");
     const batch = draftRef.current;
-    let successful = 0;
+    const total = (batch.photosSent ?? 0) + batch.photos.length;
+    let successful = batch.photosSent ?? 0;
+    let voiceError = "";
     try {
-      if (!navigator.onLine) throw new Error("You’re offline. Your draft stays on this device. Return to this screen and tap Send when you have a connection.");
+      if ((batch.photos.length || batch.voice) && !navigator.onLine) throw new Error("You’re offline. Your draft stays on this device. Tap Send when you have a connection.");
       if (batch.voice) {
-        setMessage("Sending your voice note…");
-        const voiceResponse = await fetch("/api/field-intake/audio", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token, ...batch.voice, submissionId: batch.submissionId }), signal: AbortSignal.timeout(45000) });
-        const voiceResult = await voiceResponse.json().catch(() => ({}));
-        if (!voiceResponse.ok || !voiceResult.ok) throw new Error(voiceResult.error || "Voice note could not be sent. Please retry.");
+        try {
+          setMessage("Sending your voice note…");
+          const response = await fetch("/api/field-intake/audio", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token, ...batch.voice, submissionId: batch.submissionId }), signal: AbortSignal.timeout(45000) });
+          const result = await response.json().catch(() => ({}));
+          if (!response.ok || !result.ok) throw new Error(result.error || "Voice note could not be sent.");
+          await save({ ...draftRef.current, voice: null, voiceSent: true });
+        } catch {
+          voiceError = draftRef.current.voice
+            ? "The voice note is still saved on this device. Tap Send to retry it."
+            : "Your voice note arrived, but the updated draft could not be saved on this device.";
+        }
       }
       for (const photo of batch.photos) {
-        setMessage(`Sending photo ${successful + 1} of ${batch.photos.length}…`);
-        const response = await fetch("/api/field-intake", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token, id: photo.id, submissionId: batch.submissionId, location: batch.location, description: batch.description, stage: null, fileName: photo.fileName, dataUrl: photo.dataUrl }), signal: AbortSignal.timeout(45000) });
+        setMessage(`${successful} of ${total} photos received. Sending the next photo…`);
+        const response = await fetch("/api/field-intake", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token, id: photo.id, submissionId: batch.submissionId, location: batch.location, description: batch.description, stage: photo.stage || null, fileName: photo.fileName, dataUrl: photo.dataUrl }), signal: AbortSignal.timeout(45000) });
         const result = await response.json().catch(() => ({}));
         if (!response.ok || !result.ok) throw new Error(result.error || "The photo could not be sent. Please retry.");
         successful += 1;
         setSent(successful);
-        // Keep stable IDs for unsent photos so retrying cannot duplicate a receipt.
-        await save({ ...draftRef.current, photos: draftRef.current.photos.filter((item) => item.id !== photo.id) });
+        await save({ ...draftRef.current, photosSent: successful, photos: draftRef.current.photos.filter((item) => item.id !== photo.id) });
       }
-      await save(emptyDraft());
-      setMessage(`${successful} photo${successful === 1 ? "" : "s"}${batch.voice ? " and your voice note" : ""} sent. You’re all done.`);
+      setSent(successful);
+      if (draftRef.current.voice) {
+        setMessage(`${successful} of ${total} photos received. Your voice note still needs sending.`);
+      } else {
+        const voiceSent = draftRef.current.voiceSent;
+        await save(emptyDraft());
+        setMessage(`${total} photo${total === 1 ? "" : "s"}${voiceSent ? " and your voice note" : ""} received for review.`);
+      }
+      if (voiceError) setError(voiceError);
     } catch (failure) {
-      setError(failure instanceof Error ? failure.message : "Sending stopped. Please retry the remaining photos.");
-      setMessage(successful ? `${successful} photos sent. The remaining photos still need sending.` : "Photos have not been sent yet.");
-    } finally { setBusy(false); }
+      const problem = failure instanceof Error ? failure.message : "Sending stopped. Please retry.";
+      setError([problem, voiceError].filter(Boolean).join(" "));
+      setMessage(successful ? `${successful} of ${total} photos received.` : "Photos have not been sent yet.");
+    } finally {
+      setBusy(false);
+    }
   }
+  const canSend = draft.photos.length > 0 || Boolean(draft.photosSent);
+  const pendingMessage = draft.photosSent ? `${draft.photosSent} received · ${draft.photos.length} remaining` : "";
   return <main className="mx-auto min-h-dvh max-w-lg bg-[#faf8f4] px-5 py-7 text-slate-900">
     <p className="text-xs font-semibold uppercase tracking-[0.2em] text-[#b4411b]">RHI Pros</p>
     <h1 className="mt-3 text-3xl font-semibold tracking-tight">Send job photos.</h1>
@@ -110,23 +147,78 @@ export function CrewPhotoIntake({ token, preview = false, packs = [], jobsHref, 
     {showReports ? <Link href={reportsHref ?? `/send-photos/${encodeURIComponent(token)}/reports`} className="ml-5 mt-4 inline-block text-sm font-semibold text-[#b4411b] underline underline-offset-4">Reports</Link> : null}
     {packs.length ? <section className="mt-5 rounded-2xl border border-teal-200 bg-teal-50 p-4"><h2 className="font-semibold text-teal-900">Ready to post</h2><div className="mt-3 space-y-2">{packs.map((pack) => <Link key={pack.id} href={`${packBase ?? `/send-photos/${encodeURIComponent(token)}/packs`}/${pack.id}`} className="block rounded-xl bg-white px-3 py-3 text-sm font-semibold text-teal-900 underline">{pack.name} →</Link>)}</div></section> : null}
     {preview ? <p className="mt-4 rounded-xl bg-amber-100 p-3 text-sm text-amber-900">Preview only. Your live link will send photos straight to the marketing inbox.</p> : null}
-    <div className="mt-6 grid grid-cols-2 gap-3">
+    <fieldset disabled={!loaded || busy} className="mt-6">
+      <legend className="text-sm font-semibold">Add photos as</legend>
+      <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {photoGroups.map((group) => (
+          <label key={group.value} className="relative">
+            <input
+              className="peer sr-only"
+              type="radio"
+              name="new-photo-stage"
+              checked={draft.stage === group.value}
+              onChange={() => edit({ stage: group.value })}
+            />
+            <span className="flex min-h-11 cursor-pointer items-center justify-center rounded-xl border border-slate-300 bg-white px-2 text-center text-sm peer-checked:border-[#b4411b] peer-checked:bg-orange-50 peer-checked:font-semibold peer-checked:text-[#9c3514] peer-focus-visible:outline peer-focus-visible:outline-2 peer-disabled:opacity-50">
+              {group.label}
+            </span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+    <div className="mt-3 grid grid-cols-2 gap-3">
       <button disabled={!loaded || busy} onClick={() => fileInput.current?.click()} className="rounded-2xl bg-[#b4411b] px-3 py-5 text-base font-semibold text-white disabled:opacity-50">Choose photos</button>
       <button disabled={!loaded || busy} onClick={() => cameraInput.current?.click()} className="rounded-2xl border-2 border-[#b4411b] bg-white px-3 py-5 text-base font-semibold text-[#b4411b] disabled:opacity-50">Take a photo</button>
       <input aria-label="Choose photos from your phone" ref={fileInput} type="file" accept="image/*" multiple className="hidden" onChange={(e) => { void add(e.target.files).catch(() => setError("Could not prepare the photos. Keep your originals and try again.")); e.currentTarget.value = ""; }} />
       <input aria-label="Take a job photo" ref={cameraInput} type="file" accept="image/*" capture="environment" className="hidden" onChange={(e) => { void add(e.target.files).catch(() => setError("Could not prepare this photo. Keep the original and try again.")); e.currentTarget.value = ""; }} />
     </div>
-    {draft.photos.length ? <div className="mt-4 grid grid-cols-3 gap-2">{draft.photos.map((photo) => <div key={photo.id} className="relative"><img src={photo.dataUrl} alt="Photo ready to send" className="aspect-square w-full rounded-xl object-cover" /><button aria-label={`Remove ${photo.fileName}`} disabled={busy} onClick={() => void save({ ...draftRef.current, photos: draftRef.current.photos.filter((item) => item.id !== photo.id) }).catch(() => setError("Could not update this draft. Please retry."))} className="absolute right-1 top-1 rounded-full bg-white/95 px-2 py-1 text-xs shadow">✕</button></div>)}</div> : null}
-    <CrewVoiceRecorder value={draft.voice} disabled={!loaded || busy} onRecordingChange={setRecordingVoice} onChange={(voice) => void save({ ...draftRef.current, voice }).catch(() => setError("Could not save this recording. Keep this page open and try again."))}>
+    {photoGroups.map((group) => {
+      const photos = draft.photos.filter((photo) => (photo.stage ?? "") === group.value);
+      if (!photos.length) return null;
+      return (
+        <section key={group.value} className="mt-5">
+          <h2 className="text-sm font-semibold">{group.label} · {photos.length}</h2>
+          <ul className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
+            {photos.map((photo) => (
+              <li key={photo.id} className="relative min-w-0">
+                <img src={photo.dataUrl} alt={photo.fileName} className="aspect-square w-full rounded-xl object-cover" />
+                <button
+                  type="button"
+                  aria-label={`Remove ${photo.fileName}`}
+                  disabled={busy}
+                  onClick={() => edit({ photos: draftRef.current.photos.filter((item) => item.id !== photo.id) })}
+                  className="absolute right-1 top-1 grid size-11 place-items-center rounded-full bg-white/95 shadow"
+                >
+                  <span aria-hidden="true">×</span>
+                </button>
+                <select
+                  aria-label={`Stage for ${photo.fileName}`}
+                  disabled={busy}
+                  value={photo.stage ?? ""}
+                  onChange={(event) => {
+                    const stage = photoGroups.find((option) => option.value === event.target.value)?.value ?? "";
+                    edit({ photos: draftRef.current.photos.map((item) => item.id === photo.id ? { ...item, stage } : item) });
+                  }}
+                  className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-2 text-base"
+                >
+                  {photoGroups.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </select>
+              </li>
+            ))}
+          </ul>
+        </section>
+      );
+    })}
+    <CrewVoiceRecorder value={draft.voice} disabled={!loaded || busy || Boolean(draft.voiceSent)} onRecordingChange={setRecordingVoice} onChange={(voice) => void save({ ...draftRef.current, voice }).catch(() => setError("Could not save this recording. Keep this page open and try again."))}>
       <label htmlFor="crew-job-notes" className="mt-4 block text-sm font-medium">Job notes — talk or type <span className="font-normal text-slate-500">(optional)</span></label>
       <p id="crew-job-notes-help" className="mt-1 text-sm text-slate-600">Tap this box, then the microphone on your iPhone’s keyboard. Your words appear here so you can edit them before sending. Stop any voice recording first.</p>
-      <textarea id="crew-job-notes" aria-describedby="crew-job-notes-help" disabled={!loaded || busy || recordingVoice} value={draft.description} maxLength={2000} onChange={(e) => edit("description", e.target.value)} placeholder="Example: Finished a pavilion in Reading. Wood ceiling and recessed lights. Fix any names or details here." rows={5} className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-base disabled:opacity-50" />
+      <textarea id="crew-job-notes" aria-describedby="crew-job-notes-help" disabled={!loaded || busy || recordingVoice} value={draft.description} maxLength={2000} onChange={(e) => edit({ description: e.target.value })} placeholder="Example: Finished a pavilion in Reading. Wood ceiling and recessed lights. Fix any names or details here." rows={5} className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-base disabled:opacity-50" />
       <p className="mt-1 text-xs text-slate-500">Saved with your photos. You can come back and edit before sending.</p>
     </CrewVoiceRecorder>
-    <label className="mt-6 block text-sm font-medium">Where is the job? <span className="font-normal text-slate-500">(optional)</span><input disabled={!loaded || busy} value={draft.location} maxLength={150} onChange={(e) => edit("location", e.target.value)} placeholder="Town or a job name you both know" className="mt-2 w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-base" /></label>
-    <button onClick={() => void send()} disabled={!loaded || busy || recordingVoice || !draft.photos.length} className="mt-6 w-full rounded-2xl bg-[#b4411b] px-4 py-4 text-lg font-semibold text-white disabled:opacity-40">{busy ? "Please wait…" : `Send${draft.photos.length ? ` ${draft.photos.length} photo${draft.photos.length === 1 ? "" : "s"}` : " photos"}${draft.voice ? " + voice note" : ""}`}</button>
-    <p role="status" aria-live="polite" className="mt-4 text-sm font-medium text-teal-800">{message || (loaded ? "Ready when you are." : "Opening your saved draft…")}</p>
-    {sent > 0 && !draft.photos.length ? <p className="mt-2 rounded-xl bg-teal-50 p-3 text-sm text-teal-900">Received for review. Nothing is posted publicly from this screen.</p> : null}
+    <label className="mt-6 block text-sm font-medium">Where is the job? <span className="font-normal text-slate-500">(optional)</span><input disabled={!loaded || busy} value={draft.location} maxLength={150} onChange={(e) => edit({ location: e.target.value })} placeholder="Town or a job name you both know" className="mt-2 w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-base" /></label>
+    <button onClick={() => void send()} disabled={!loaded || busy || recordingVoice || !canSend} className="mt-6 w-full rounded-2xl bg-[#b4411b] px-4 py-4 text-lg font-semibold text-white disabled:opacity-40">{busy ? "Please wait…" : !draft.photos.length && draft.photosSent ? (draft.voice ? "Retry voice note" : "Finish upload") : `Send${draft.photos.length ? ` ${draft.photos.length} photo${draft.photos.length === 1 ? "" : "s"}` : " photos"}${draft.voice ? " + voice note" : ""}`}</button>
+    <p role="status" aria-live="polite" className="mt-4 text-sm font-medium text-teal-800">{message || pendingMessage || (loaded ? "Ready when you are." : "Opening your saved draft…")}</p>
+    {sent > 0 && !draft.photos.length && !draft.voice ? <p className="mt-2 rounded-xl bg-teal-50 p-3 text-sm text-teal-900">Received for review. Nothing is posted publicly from this screen.</p> : null}
     {error ? <p role="alert" className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-800">{error}</p> : null}
     <p className="mt-5 text-xs text-slate-500">Keep this screen open while sending. Unsent drafts are saved on this device when storage is available. Keep your original photos.</p>
   </main>;
