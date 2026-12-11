@@ -16,8 +16,8 @@ const STATUS: Record<PickStatus, { label: string; tone: string }> = {
   ready: { label: "Ready", tone: "bg-teal-50 text-teal-900" },
   look: { label: "Ready, worth a look", tone: "bg-amber-50 text-amber-900" },
   approved: { label: "Approved, not sent", tone: "bg-teal-50 text-teal-900" },
-  preparing: { label: "Your PC is writing it", tone: "bg-slate-100 text-slate-800" },
-  checking: { label: "Your PC is checking it", tone: "bg-slate-100 text-slate-800" },
+  preparing: { label: "AI is writing it", tone: "bg-slate-100 text-slate-800" },
+  checking: { label: "AI is checking it", tone: "bg-slate-100 text-slate-800" },
   unchecked: { label: "Not checked yet", tone: "bg-slate-100 text-slate-800" },
   failed: { label: "Check did not finish", tone: "bg-red-50 text-red-900" },
   blocked: { label: "Needs changes", tone: "bg-red-50 text-red-900" },
@@ -135,7 +135,7 @@ function Card({ card, channels, demo, onChanged }: { card: PickCard; channels: P
   </li>;
 }
 
-export function PostPicks({ cards, channels, channelError, unmadePastJobs, demo }: { cards: PickCard[]; channels: PickChannel[]; channelError: string; unmadePastJobs: number; demo: boolean }) {
+export function PostPicks({ cards, channels, channelError, unmadePastJobs, demo, cloudAi = false }: { cards: PickCard[]; channels: PickChannel[]; channelError: string; unmadePastJobs: number; demo: boolean; cloudAi?: boolean }) {
   const router = useRouter();
   const [filling, setFilling] = useState(false);
   const [message, setMessage] = useState("");
@@ -143,7 +143,7 @@ export function PostPicks({ cards, channels, channelError, unmadePastJobs, demo 
   const working = cards.filter((card) => busyStatuses.includes(card.status));
   const stuck = cards.filter((card) => !readyStatuses.includes(card.status) && !busyStatuses.includes(card.status));
 
-  // While this PC is writing or checking posts, look for finished ones every 30 seconds.
+  // While AI is writing or checking posts, look for finished ones every 30 seconds.
   useEffect(() => {
     if (!working.length) return;
     const timer = setInterval(() => router.refresh(), 30000);
@@ -162,7 +162,7 @@ export function PostPicks({ cards, channels, channelError, unmadePastJobs, demo 
         if (!result.remaining) break;
         setMessage(`Made ${made} pack${made === 1 ? "" : "s"} so far…`);
       }
-      setMessage(made || queued ? `Made ${made} new pack${made === 1 ? "" : "s"} and lined up ${queued} post${queued === 1 ? "" : "s"} for your PC to write and check, a few minutes each. They appear under Ready when done.` : "Nothing new to prepare. Every past job already has a post here, was changed by you, or went to Buffer in the last 90 days.");
+      setMessage(made || queued ? `Made ${made} new pack${made === 1 ? "" : "s"} and lined up ${queued} post${queued === 1 ? "" : "s"} for ${cloudAi ? "Google AI Studio" : "your PC"} to write and check. They appear under Ready when done.` : "Nothing new to prepare. Every past job already has a post here, was changed by you, or was posted in the last 90 days.");
     } catch (failure) {
       setMessage(failure instanceof Error ? failure.message : "Could not fill the picks.");
     }
@@ -175,17 +175,17 @@ export function PostPicks({ cards, channels, channelError, unmadePastJobs, demo 
   return <div className="space-y-5">
     <section className="flex flex-wrap items-center gap-3 rounded-2xl border border-slate-200 bg-white p-3">
       <button type="button" onClick={() => void fill()} disabled={demo || filling} className={primary}>{filling ? "Filling…" : "Fill my picks"}</button>
-      <p className="min-w-0 flex-1 text-sm text-slate-700">{unmadePastJobs ? `Makes posts from the ${unmadePastJobs} past job${unmadePastJobs === 1 ? "" : "s"} not here yet and has` : "Has"} your PC rewrite and check every past-job post nobody has changed. Nothing is approved or posted.</p>
+      <p className="min-w-0 flex-1 text-sm text-slate-700">{unmadePastJobs ? `Makes posts from the ${unmadePastJobs} past job${unmadePastJobs === 1 ? "" : "s"} not here yet and has` : "Has"} {cloudAi ? "Google AI Studio" : "your PC"} rewrite and check every past-job post nobody has changed. Nothing is approved or posted.</p>
       {message ? <p role="status" aria-live="polite" className="w-full text-sm font-medium text-slate-900">{message}</p> : null}
     </section>
     {channelError ? <p role="alert" className="text-sm text-red-700">{channelError}</p> : null}
     <section className="space-y-2">
       <h3 className="text-lg font-semibold">Ready to post ({ready.length})</h3>
-      {ready.length ? list(ready) : <p className="text-sm text-slate-600">None yet. {working.length ? "Your PC is preparing some below." : "Press Fill my picks, or wait for Ryan's next upload."}</p>}
+      {ready.length ? list(ready) : <p className="text-sm text-slate-600">None yet. {working.length ? "Preparing some below." : "Press Fill my picks, or wait for Ryan's next upload."}</p>}
     </section>
     {working.length ? <section className="space-y-2">
-      <h3 className="text-lg font-semibold">Being prepared on your PC ({working.length})</h3>
-      <p className="text-sm text-slate-600">One at a time, a few minutes each. This page checks for finished ones every 30 seconds. Your PC and local AI need to be on.</p>
+      <h3 className="text-lg font-semibold">{cloudAi ? "Preparing in the cloud" : "Being prepared on your PC"} ({working.length})</h3>
+      <p className="text-sm text-slate-600">{cloudAi ? "Running in Google AI Studio. This page checks for finished ones every 30 seconds." : "One at a time, a few minutes each. This page checks for finished ones every 30 seconds. Your PC and local AI need to be on."}</p>
       {list(working)}
     </section> : null}
     {stuck.length ? <details className="rounded-2xl border border-slate-200 bg-white p-3">

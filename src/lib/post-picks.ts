@@ -49,8 +49,11 @@ export function chainOf(draftId: string, links: ReturnType<typeof versionLinks>)
 export function lastDelivery(versionIds: readonly string[], rows: readonly DeliveryRow[]) {
   const ids = new Set(versionIds);
   for (const row of rows) {
-    const meta = row.metadata as { draftId?: unknown; status?: unknown; channelName?: unknown } | null;
-    if (typeof meta?.draftId === "string" && ids.has(meta.draftId) && meta.status !== "rejected") return { at: row.createdAt, channelName: typeof meta.channelName === "string" ? meta.channelName : "Buffer" };
+    const meta = row.metadata as { draftId?: unknown; status?: unknown; channelName?: unknown; channels?: unknown } | null;
+    if (typeof meta?.draftId === "string" && ids.has(meta.draftId) && meta.status !== "rejected") {
+      const channelName = typeof meta.channelName === "string" ? meta.channelName : Array.isArray(meta.channels) ? "Manual post" : "Buffer";
+      return { at: row.createdAt, channelName };
+    }
   }
   return null;
 }
@@ -107,7 +110,7 @@ export async function listPicks(db: PrismaClient, orgId: string, now = new Date(
   const [drafts, superseded, deliveries, skips, prepares] = await Promise.all([
     db.activityLog.findMany({ where: { orgId, action: DRAFT_SAVED_ACTION }, orderBy: { createdAt: "desc" }, take: 400, select: { id: true, createdAt: true, metadata: true } }),
     db.activityLog.findMany({ where: { orgId, action: REVIEW_SUPERSEDED }, select: { metadata: true }, take: 5000 }),
-    db.activityLog.findMany({ where: { orgId, action: BUFFER_DELIVERY }, orderBy: { createdAt: "desc" }, select: { createdAt: true, metadata: true }, take: 1000 }),
+    db.activityLog.findMany({ where: { orgId, action: { in: [BUFFER_DELIVERY, "marketing.manual.posted"] } }, orderBy: { createdAt: "desc" }, select: { createdAt: true, metadata: true }, take: 1000 }),
     db.activityLog.findMany({ where: { orgId, action: PICK_SKIPPED }, select: { metadata: true }, take: 1000 }),
     db.activityLog.findMany({ where: { orgId, action: CAPTION_REVISION_ACTION, AND: [{ metadata: { path: ["apply"], equals: true } }, { OR: [{ metadata: { path: ["status"], equals: "queued" } }, { metadata: { path: ["status"], equals: "running" } }] }] }, select: { metadata: true }, take: 200 }),
   ]);
@@ -152,7 +155,7 @@ export async function fillPicks(db: PrismaClient, auth: { orgId: string; userId:
   const started = Date.now();
   const [jobs, deliveries, skips] = await Promise.all([
     listPastJobs(db, auth.orgId),
-    db.activityLog.findMany({ where: { orgId: auth.orgId, action: BUFFER_DELIVERY, createdAt: { gte: new Date(now.getTime() - PICK_RECENT_DAYS * DAY) } }, orderBy: { createdAt: "desc" }, select: { createdAt: true, metadata: true }, take: 1000 }),
+    db.activityLog.findMany({ where: { orgId: auth.orgId, action: { in: [BUFFER_DELIVERY, "marketing.manual.posted"] }, createdAt: { gte: new Date(now.getTime() - PICK_RECENT_DAYS * DAY) } }, orderBy: { createdAt: "desc" }, select: { createdAt: true, metadata: true }, take: 1000 }),
     db.activityLog.findMany({ where: { orgId: auth.orgId, action: PICK_SKIPPED }, select: { metadata: true }, take: 1000 }),
   ]);
   const skipped = skippedRoots(skips, now);
@@ -190,7 +193,7 @@ export async function skipPick(db: PrismaClient, auth: { orgId: string; userId: 
 export async function otherVersionSent(db: PrismaClient, orgId: string, draftId: string, now = new Date()) {
   const [superseded, deliveries] = await Promise.all([
     db.activityLog.findMany({ where: { orgId, action: REVIEW_SUPERSEDED }, select: { metadata: true }, take: 5000 }),
-    db.activityLog.findMany({ where: { orgId, action: BUFFER_DELIVERY, createdAt: { gte: new Date(now.getTime() - PICK_RECENT_DAYS * DAY) } }, orderBy: { createdAt: "desc" }, select: { createdAt: true, metadata: true }, take: 1000 }),
+    db.activityLog.findMany({ where: { orgId, action: { in: [BUFFER_DELIVERY, "marketing.manual.posted"] }, createdAt: { gte: new Date(now.getTime() - PICK_RECENT_DAYS * DAY) } }, orderBy: { createdAt: "desc" }, select: { createdAt: true, metadata: true }, take: 1000 }),
   ]);
   return lastDelivery(chainOf(draftId, versionLinks(superseded)).filter((id) => id !== draftId), deliveries);
 }

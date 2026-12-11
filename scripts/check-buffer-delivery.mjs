@@ -46,7 +46,19 @@ test('draft and queue payloads use variables, automatic delivery, explicit safet
   }
 });
 test('provider failures never leak provider messages, tokens or private media URLs', async () => {
-  await assert.rejects(api.createBufferPost({ channel, text: 'copy', imageUrls: [], mode: 'draft' }, 'secret', async () => Response.json({ data: { createPost: { __typename: 'InvalidInputError', message: 'secret private-url' } } })), (e) => e instanceof api.BufferRejected && !e.message.includes('private-url'));
+  await assert.rejects(api.createBufferPost({ channel, text: 'copy', imageUrls: [], mode: 'draft' }, 'secret', async () => Response.json({ data: { createPost: { __typename: 'InvalidInputError', message: 'secret private-url photo limit exceeded' } } })), (e) => e instanceof api.BufferRejected && !e.message.includes('private-url'));
+});
+test('trimmed whitespace from Buffer does not trigger false unknown status and rejected preserves safe reason', async () => {
+  const f = fixture();
+  f.deps.create = async () => ({ ...post, text: '  Approved social\r\n' });
+  const ok = await flow.sendApprovedToBuffer(command, f.deps);
+  assert.equal(ok[0].status, 'draft');
+
+  const f2 = fixture();
+  f2.deps.create = async () => { throw new api.BufferRejected('Buffer rejected this post: caption exceeds this channel’s character limit.'); };
+  const rej = await flow.sendApprovedToBuffer(command, f2.deps);
+  assert.equal(rej[0].status, 'rejected');
+  assert.match(rej[0].message, /character limit/);
 });
 test('unapproved or stale drafts fail before any provider mutation', async () => {
   for (const kind of ['missing', 'stale']) {

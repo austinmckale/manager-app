@@ -15,7 +15,9 @@ import {
   inspectWithGemini,
   runCloudGeneration,
   transcribeAudioRow,
+  transcribeSubmissionAudio,
 } from "../src/lib/cloud-ai/runner.ts";
+import { selectOwnerAssetIds } from "../src/lib/marketing-generation-request.ts";
 import { alertMessage, safePlaceLabel } from "../src/lib/marketing-alerts.ts";
 
 test("Gemini config checks free-tier model chain and override", () => {
@@ -295,4 +297,84 @@ test("auditDraftWithGemini returns empty issues when all claims match evidence",
 test("runCloudGeneration never sets ownerApproved true or publishes", async () => {
   // Smoke-check exported helper invariants without live DB
   assert.equal(typeof runCloudGeneration, "function");
+});
+
+test("selectOwnerAssetIds supports archived exclusions and subset photo culling", () => {
+  const orgId = "org-1";
+  const inviteId = "10000000-0000-4000-8000-000000000001";
+  const submissionId = "20000000-0000-4000-8000-000000000002";
+  const a1 = "30000000-0000-4000-8000-000000000001";
+  const a2 = "30000000-0000-4000-8000-000000000002";
+  const archived = "30000000-0000-4000-8000-000000000003";
+  const foreign = "30000000-0000-4000-8000-000000000009";
+  const baseTags = [`intake:${inviteId}`, `submission:${submissionId}`];
+
+  // Even when a photo from the original receipt is archived, non-archived photos still succeed
+  const activeOnly = selectOwnerAssetIds(
+    orgId,
+    inviteId,
+    submissionId,
+    [a1, a2, archived],
+    [
+      { id: a1, tags: baseTags, job: { orgId } },
+      { id: a2, tags: baseTags, job: { orgId } },
+    ],
+  );
+  assert.deepEqual(activeOnly, [a1, a2]);
+
+  // Pre-draft subset selection works and rejects foreign photos
+  assert.deepEqual(
+    selectOwnerAssetIds(orgId, inviteId, submissionId, [a1, a2], [
+      { id: a1, tags: baseTags, job: { orgId } },
+      { id: a2, tags: baseTags, job: { orgId } },
+    ], [a2]),
+    [a2],
+  );
+  assert.throws(() =>
+    selectOwnerAssetIds(orgId, inviteId, submissionId, [a1, a2], [
+      { id: a1, tags: baseTags, job: { orgId } },
+      { id: a2, tags: baseTags, job: { orgId } },
+    ], [foreign]),
+  );
+});
+
+test("transcribeSubmissionAudio retries failed recordings when retryFailed is enabled", async () => {
+  const orgId = "org-1";
+  const jobId = "job-1";
+  const inviteId = "20000000-0000-4000-8000-000000000002";
+  const audioId = "30000000-0000-4000-8000-000000000003";
+  const submissionId = "40000000-0000-4000-8000-000000000004";
+  const storageKey = `${orgId}/${jobId}/intake/${inviteId}/voice-${audioId}.m4a`;
+  const row = {
+    id: audioId,
+    orgId,
+    jobId,
+    action: "field.audio.received",
+    metadata: { inviteId, submissionId, storageKey, mimeType: "audio/mp4", fileSize: 16, status: "failed", transcriptionAttempts: 3 },
+  };
+  let savedMeta = null;
+  const prisma = {
+    activityLog: {
+      findMany: async () => [row],
+      findFirst: async (q) => (q.where.action === "field.invite.created" ? { id: inviteId } : row),
+      updateMany: async (q) => {
+        savedMeta = q.data.metadata;
+        return { count: 1 };
+      },
+    },
+  };
+  const supabase = {
+    storage: { from: () => ({ download: async () => ({ data: new Blob([Buffer.from("00000018ftypM4A ")]), error: null }) }) },
+  };
+  const generateJson = async () => ({
+    model: "gemini-3.5-flash-lite",
+    data: { transcript: "Repainted the hallway in Reading." },
+  });
+
+  const skipped = await transcribeSubmissionAudio(orgId, submissionId, { prisma, supabase, generateJson });
+  assert.equal(skipped.transcribed, 0);
+
+  const retried = await transcribeSubmissionAudio(orgId, submissionId, { prisma, supabase, generateJson }, undefined, { retryFailed: true });
+  assert.equal(retried.transcribed, 1);
+  assert.equal(savedMeta.status, "transcribed");
 });

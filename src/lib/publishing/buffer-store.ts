@@ -35,6 +35,13 @@ function store(orgId: string, userId: string, jobId?: string) {
         if ((error as { code?: string }).code !== "P2002") throw error;
         const existing = await find(record.id);
         if (!existing) throw error;
+        if (existing.status === "rejected") {
+          const reclaimed = await prisma.activityLog.updateMany({
+            where: { id: record.id, orgId, action: BUFFER_DELIVERY, metadata: { path: ["status"], equals: "rejected" } },
+            data: { metadata: json(record) },
+          });
+          if (reclaimed.count === 1) return { owned: true, record };
+        }
         return { owned: false, record: existing };
       }
     },

@@ -10,9 +10,10 @@ import { cosmeticFinding } from "@/lib/review-findings";
 import { postedCopyChecks } from "@/lib/copy-checks";
 import { MarketingChatHandoff } from "@/components/marketing-chat-handoff";
 import { PostPreviews } from "@/components/post-previews/post-previews";
+import { campaignUrl } from "@/lib/client/marketing-export";
 import { countPhotoStages, matchesStageFilter, photoStageBadge, stageCountPills, type PhotoStageFilter, type PhotoStageValue } from "@/lib/photo-stage";
 
-type Props = { cloudAi?: boolean; lockedFields?: string[]; draftId: string; jobId: string; jobName: string; originalNotes?: string; inputHash: string; initialDraft: MarketingDraft; photos: { id: string; fileName: string; url: string; description: string; stage?: PhotoStageValue }[]; audio: { id: string; transcript: string; status: string }[]; review: ContentReview | null; copyFindings?: ReviewFinding[]; approvedAt: string | null; superseded: boolean; replacementDraftId?: string; voicePending: boolean; demo?: boolean };
+type Props = { cloudAi?: boolean; manualPostedAt?: string | null; lockedFields?: string[]; draftId: string; jobId: string; jobName: string; originalNotes?: string; inputHash: string; initialDraft: MarketingDraft; photos: { id: string; fileName: string; url: string; description: string; stage?: PhotoStageValue }[]; audio: { id: string; transcript: string; status: string }[]; review: ContentReview | null; copyFindings?: ReviewFinding[]; approvedAt: string | null; superseded: boolean; replacementDraftId?: string; voicePending: boolean; demo?: boolean };
 type ReviewPhoto = Props["photos"][number];
 
 // Buffer posts only these two captions. Ad drafts stay in the data but are not shown or checked here.
@@ -76,6 +77,8 @@ export function ContentReviewEditor(props: Props) {
   const [photoNotes, setPhotoNotes] = useState<Record<string, string>>({});
   const [stageFilter, setStageFilter] = useState<PhotoStageFilter>("ALL");
   const [showAllProblems, setShowAllProblems] = useState(false);
+  const [copyStatus, setCopyStatus] = useState("");
+  const [manualPostedAt, setManualPostedAt] = useState(props.manualPostedAt ?? null);
   // Captions the owner kept. AI rewrites, "Accept all fixes" and chat imports never change them.
   const [locked, setLocked] = useState<Set<PostedField>>(() => new Set((props.lockedFields ?? []).filter((field): field is PostedField => field in POSTED)));
   const [ask, setAsk] = useState("");
@@ -278,6 +281,71 @@ export function ContentReviewEditor(props: Props) {
     setStageFilter("ALL");
     setMessage("Moved the first After photo to Position 1. Save changes to re-check this order.");
   }
+  function makePhotoFirst(photoId: string) {
+    if (busy || props.superseded) return;
+    const reordered = [photoId, ...photos.filter((photo) => photo.id !== photoId).map((photo) => photo.id)];
+    const assetIds = commitPhotoOrder(reordered);
+    if (!assetIds) return;
+    setDraft((current) => ({ ...current, assetIds }));
+    resetApproval();
+    setMessage("Moved selected photo to Position 1. Save changes when ready.");
+  }
+  function removePhoto(photoId: string) {
+    if (busy || props.superseded || photos.length <= 1) return;
+    const remaining = photos.filter((photo) => photo.id !== photoId).map((photo) => photo.id);
+    const assetIds = commitPhotoOrder(remaining);
+    if (!assetIds) return;
+    setDraft((current) => ({ ...current, assetIds }));
+    resetApproval();
+    setMessage("Removed photo from this draft. Save changes to keep this selection.");
+  }
+  function restoreAllPhotos() {
+    if (busy || props.superseded) return;
+    const originalIds = props.photos.map((photo) => photo.id);
+    const assetIds = commitPhotoOrder(originalIds);
+    if (!assetIds) return;
+    setDraft((current) => ({ ...current, assetIds }));
+    setStageFilter("ALL");
+    resetApproval();
+    setMessage("Restored all original photos.");
+  }
+  async function copyCaption(field: PostedField) {
+    try {
+      const source = field === "googleBusiness" ? "google_business_profile" : "facebook";
+      const link = campaignUrl(draft.landingUrl, source, `job-${props.jobId}`);
+      await navigator.clipboard.writeText(`${draft[field]}\n\n${link}`);
+      setCopyStatus(`Copied ${POSTED[field]} post + link.`);
+    } catch {
+      setCopyStatus("Could not copy automatically. Select the text box above to copy.");
+    }
+  }
+  async function markManualPosted() {
+    if (props.demo || props.superseded || busy) return;
+    setBusy(true);
+    setMessage("");
+    try {
+      const response = await fetch("/api/marketing/review", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "markPosted",
+          draftId: props.draftId,
+          inputHash: props.inputHash,
+          channels: ["facebook", "googlebusiness"],
+        }),
+        signal: AbortSignal.timeout(20000),
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(result?.error || "Could not mark as posted.");
+      setManualPostedAt(typeof result?.postedAt === "string" ? result.postedAt : new Date().toISOString());
+      setMessage("Marked posted manually. This submission is marked done in your Inbox.");
+      router.refresh();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Could not mark as posted.");
+    } finally {
+      setBusy(false);
+    }
+  }
   const caption = (field: PostedField) => {
     const on = locked.has(field);
     return <div key={field} className="mt-3 first:mt-0">
@@ -292,7 +360,10 @@ export function ContentReviewEditor(props: Props) {
 
   return <div className="mx-auto max-w-3xl space-y-4">
     <header>
-      <Link href="/marketing/saved" className="text-sm text-teal-800 underline">← Content</Link>
+      <div className="flex flex-wrap items-center gap-4 text-sm">
+        <Link href="/marketing" className="font-semibold text-teal-800 underline">← Inbox</Link>
+        <Link href="/marketing/saved" className="text-slate-600 underline">Content library</Link>
+      </div>
       <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-2xl font-semibold text-slate-900">{draft.packName || props.jobName || "Post"}</h2>
         <span className={`rounded-full px-3 py-1 text-sm font-semibold ${stage === "Approved" || stage === "Ready to approve" ? "bg-teal-100 text-teal-900" : stage === "Needs changes" || stage === "Check failed" ? "bg-amber-100 text-amber-900" : "bg-slate-100 text-slate-700"}`}>{stage}</span>
@@ -324,17 +395,35 @@ export function ContentReviewEditor(props: Props) {
       ) : null}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">{indexedPhotos.map(({ photo, index }) => {
         const badge = photoStageBadge(photo.stage);
-        return <figure key={photo.id} className="relative">
-          <img src={photo.url} alt={photo.description || `Photo ${index + 1}`} className="aspect-square w-full rounded-xl object-cover" />
-          <span className="absolute left-2 top-2 rounded-full bg-black/60 px-2 py-0.5 text-xs font-semibold text-white">{index + 1}</span>
-          {badge.key !== "UNTAGGED" ? <span className={`absolute right-2 top-2 rounded-full border px-2 py-0.5 text-[11px] font-semibold shadow-sm ${badge.pillClass}`}>{badge.label}</span> : null}
+        return <figure key={photo.id} className="relative flex flex-col">
+          <div className="relative">
+            <img src={photo.url} alt={photo.description || `Photo ${index + 1}`} className="aspect-square w-full rounded-xl object-cover" />
+            <span className="absolute left-2 top-2 rounded-full bg-black/60 px-2 py-0.5 text-xs font-semibold text-white">{index + 1}</span>
+            {badge.key !== "UNTAGGED" ? <span className={`absolute right-2 top-2 rounded-full border px-2 py-0.5 text-[11px] font-semibold shadow-sm ${badge.pillClass}`}>{badge.label}</span> : null}
+          </div>
+          {!props.superseded ? (
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {index > 0 ? <button type="button" disabled={busy} onClick={() => makePhotoFirst(photo.id)} className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-40">Make #1</button> : null}
+              {photos.length > 1 ? <button type="button" disabled={busy} onClick={() => removePhoto(photo.id)} className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-red-50 hover:text-red-800 disabled:opacity-40">Remove</button> : null}
+            </div>
+          ) : null}
           {photoNotes[photo.id] ? <figcaption className="mt-1 text-xs text-slate-700">Improve: {photoNotes[photo.id]}</figcaption> : null}
         </figure>;
       })}</div>
+      {photos.length < props.photos.length && !props.superseded ? (
+        <button type="button" disabled={busy} onClick={restoreAllPhotos} className="mt-3 text-xs font-semibold text-teal-900 underline">
+          Restore {props.photos.length - photos.length} removed photo{props.photos.length - photos.length === 1 ? "" : "s"}
+        </button>
+      ) : null}
     </Step>
 
-    <Step number={2} title="Post text" hint="This is exactly what Buffer posts. Tap Keep on text you like; typing in a box keeps it too.">
+    <Step number={2} title="Post text" hint="This is what posts to Facebook & Google Business. Tap Keep on text you like; typing in a box keeps it too.">
       {POSTED_FIELDS.map(caption)}
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <button type="button" onClick={() => void copyCaption("social")} className={secondary}>Copy Facebook</button>
+        <button type="button" onClick={() => void copyCaption("googleBusiness")} className={secondary}>Copy Google Business</button>
+        {copyStatus ? <span role="status" className="text-xs font-semibold text-teal-900">{copyStatus}</span> : null}
+      </div>
       <details className="mt-3 text-sm"><summary className="cursor-pointer font-medium text-slate-700">Preview the posts</summary>
         <div className="mt-3"><PostPreviews draft={{ social: draft.social, googleBusiness: draft.googleBusiness, metaPrimary: draft.metaPrimary, metaHeadline: draft.metaHeadline, imageHeadline: draft.imageHeadline, publicLocation: draft.publicLocation, service: draft.service, landingUrl: draft.landingUrl, googleHeadlines: draft.googleHeadlines, googleDescriptions: draft.googleDescriptions }} photos={photos} /></div>
       </details>
@@ -354,7 +443,7 @@ export function ContentReviewEditor(props: Props) {
 
     <Step number={props.demo ? 3 : 4} title={approved ? "Send it" : "Check and approve"}>
       {props.review?.error ? <p className="mb-2 text-sm text-red-700">{props.review.error}</p> : null}
-      {checksBusy && !dirty ? <p className="text-sm text-slate-800">The AI is checking this version on your PC. This page updates by itself. <button type="button" onClick={() => router.refresh()} className="font-semibold underline">Refresh</button></p> : null}
+      {checksBusy && !dirty ? <p className="text-sm text-slate-800">{props.cloudAi ? "Google AI Studio is checking this version." : "The AI is checking this version on your PC."} <button type="button" onClick={() => router.refresh()} className="font-semibold underline">Refresh</button></p> : null}
 
       {checksFinished && !dirty && blockers.length ? <div className="rounded-xl border border-amber-300 bg-amber-50 p-3">
         <p className="font-semibold text-amber-950">{blockers.some(withholdsPublication) ? "This cannot be posted" : `Fix ${blockers.length === 1 ? "this" : `these ${blockers.length}`} before approving`}</p>
@@ -389,7 +478,21 @@ export function ContentReviewEditor(props: Props) {
         <button type="button" onClick={() => void act("approve")} disabled={approveDisabled} className={primary}>Approve</button>
       </div> : null}
 
-      {approved ? <div className="space-y-2"><p className="text-sm text-teal-900">Approved {new Date(props.approvedAt as string).toLocaleString()}. Nothing is posted until you send it.</p>{!props.demo ? <Link href={`/marketing/buffer/send/${props.draftId}`} className={`inline-flex items-center ${primary}`}>Send to Buffer →</Link> : null}</div> : null}
+      {approved ? <div className="space-y-3"><p className="text-sm text-teal-900">Approved {new Date(props.approvedAt as string).toLocaleString()}. Nothing is posted until you send or copy it.</p><div className="flex flex-wrap items-center gap-2">{!props.demo ? <Link href={`/marketing/buffer/send/${props.draftId}`} className={`inline-flex items-center ${primary}`}>Send to Buffer →</Link> : null}{!props.demo && !manualPostedAt ? <button type="button" disabled={busy || props.superseded} onClick={() => void markManualPosted()} className={secondary}>Mark posted manually</button> : null}</div>{manualPostedAt ? <p className="text-sm font-semibold text-teal-900">Marked posted manually on {new Date(manualPostedAt).toLocaleString()}.</p> : null}</div> : null}
+      {!approved && !dirty && !props.demo && !props.superseded ? (
+        <div className="mt-3 border-t border-slate-200 pt-3">
+          {manualPostedAt ? (
+            <p className="text-sm font-semibold text-teal-900">Marked posted manually on {new Date(manualPostedAt).toLocaleString()}.</p>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+              <span>Copied and posted to Facebook / Google Business yourself?</span>
+              <button type="button" disabled={busy} onClick={() => void markManualPosted()} className="font-semibold text-slate-900 underline">
+                Mark posted manually
+              </button>
+            </div>
+          )}
+        </div>
+      ) : null}
       {message ? <p role="status" aria-live="polite" className="mt-3 text-sm font-medium text-slate-900">{message}</p> : null}
     </Step>
 

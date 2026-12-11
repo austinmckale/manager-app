@@ -154,3 +154,12 @@ test("stageCounts tracks Before, In progress, After and untagged photos per subm
   assert.deepEqual({ ...mixed.stageCounts }, { before: 1, during: 1, after: 1, untagged: 1 });
   assert.deepEqual({ ...plain.stageCounts }, { before: 0, during: 0, after: 0, untagged: 1 });
 });
+
+test("manual posting marks submission posted in Inbox", () => {
+  const saved = { id: draftId, action: "marketing.draft.saved", createdAt: "2026-10-17T17:00:00.000Z", metadata: draft() };
+  const manual = { id: "manual-1", action: "marketing.manual.posted", createdAt: "2026-10-17T18:00:00.000Z", metadata: { draftId, channels: ["facebook", "googlebusiness"], postedAt: "2026-10-17T18:00:00.000Z" } };
+  const cards = inbox.buildInboxCards([photo({})], [saved, manual]);
+  assert.equal(cards[0].status, "posted");
+  assert.equal(cards[0].statusLabel, "Marked posted");
+  assert.match(cards[0].detail, /Facebook & Google Business/);
+});

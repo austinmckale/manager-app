@@ -12,6 +12,8 @@ import { PROCESSING_SETTINGS, processingId, processingSettingsSchema } from "@/l
 import { draftPublishability } from "@/lib/publishability";
 import { CAPTION_FIELDS, CAPTION_LOCKS_ACTION, captionFieldSchema, captionLocksId } from "@/lib/caption-revision";
 
+const MANUAL_POSTED = "marketing.manual.posted";
+
 const schema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("check"), draftId: z.string().uuid(), inputHash: z.string().length(64) }),
   // check: true saves the version and queues the AI check of every caption on it, in one step.
@@ -19,6 +21,7 @@ const schema = z.discriminatedUnion("action", [
   // Which captions the owner kept. Stored beside the version, so keeping a caption never changes the version or its checks.
   z.object({ action: z.literal("locks"), draftId: z.string().uuid(), inputHash: z.string().length(64), fields: z.array(captionFieldSchema).max(CAPTION_FIELDS.length) }),
   z.object({ action: z.literal("approve"), draftId: z.string().uuid(), inputHash: z.string().length(64), factsChecked: z.literal(true), photosCleared: z.literal(true), resolution: z.string().trim().max(2000) }),
+  z.object({ action: z.literal("markPosted"), draftId: z.string().uuid(), inputHash: z.string().length(64), channels: z.array(z.enum(["facebook", "googlebusiness"])).min(1).max(2) }),
 ]);
 async function saveLocks(tx: Prisma.TransactionClient, base: { orgId: string; actorId: string; jobId: string }, draftId: string, fields: string[]) {
   const id = captionLocksId(base.orgId, draftId);
@@ -82,6 +85,17 @@ export async function POST(request: Request) {
         if (context.review?.status === "running" && Date.now() - new Date(context.review.startedAt || "").getTime() < 20 * 60000) return { queued: true };
         await queueCheck(tx, base, context, cloudAi);
         return { queued: true };
+      }
+      if (body.action === "markPosted") {
+        const postedAt = new Date().toISOString();
+        await tx.activityLog.create({
+          data: {
+            ...base,
+            action: MANUAL_POSTED,
+            metadata: { draftId: context.draftId, inputHash: context.inputHash, channels: body.channels, postedAt },
+          },
+        });
+        return { markedPosted: true, postedAt, channels: body.channels };
       }
       if (!canApproveContent(context.inputHash, context.review, context.superseded, context.voicePending) || postedCopyChecks(context.draft).some((finding) => finding.severity === "blocker")) throw new Error("A completed review with no blocking findings is required.");
       if (needsResolutionNote(context.review?.result?.findings ?? []) && body.resolution.length < 10) throw new Error("Explain how you checked the warnings before approving.");

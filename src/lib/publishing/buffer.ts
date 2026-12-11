@@ -30,16 +30,32 @@ export const bufferPostSchema = z.object({ id: z.string().min(1), channelId: z.s
 export type BufferPost = z.infer<typeof bufferPostSchema>;
 export const postFields = "id channelId text status dueAt sentAt externalLink assets { id mimeType }";
 export class BufferRejected extends Error {}
+export function safeBufferRejectionReason(raw: unknown): string {
+  const text = typeof raw === "string" ? raw : JSON.stringify(raw ?? "");
+  if (/token|auth|unauthorized|expired|disconnect|permission/i.test(text)) {
+    return "Buffer rejected this post: reconnect the channel or check API permissions in Buffer.";
+  }
+  if (/limit|character|length|too long|exceed/i.test(text)) {
+    return "Buffer rejected this post: caption exceeds this channel’s character limit.";
+  }
+  if (/image|media|asset|photo|size|format|aspect/i.test(text)) {
+    return "Buffer rejected this post: check photo format and size requirements in Buffer.";
+  }
+  if (/queue|pause|rate|quota/i.test(text)) {
+    return "Buffer rejected this post: channel queue is paused or rate limit was reached in Buffer.";
+  }
+  return "Buffer rejected this post. Check the channel connection, posting limits and media requirements in Buffer.";
+}
 export async function createBufferPost(input: { channel: BufferChannel; text: string; imageUrls: string[]; mode: "draft" | "queue" }, key: string, fetcher: typeof fetch = fetch): Promise<BufferPost> {
   if (!key.trim()) throw new Error("Buffer key unavailable.");
   const metadata = input.channel.service === "googlebusiness" ? { google: { type: "whats_new" } } : input.channel.service === "instagram" ? { instagram: { type: "post", shouldShareToFeed: true } } : { facebook: { type: "post" } };
   const response = await fetcher("https://api.buffer.com", { method: "POST", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(25000), headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" }, body: JSON.stringify({ query: `mutation RhiCreatePost($input: CreatePostInput!) { createPost(input: $input) { __typename ... on PostActionSuccess { post { ${postFields} } } ... on MutationError { message } } }`, variables: { input: { channelId: input.channel.id, text: input.text, assets: input.imageUrls.map((url) => ({ image: { url } })), metadata, schedulingType: "automatic", mode: "addToQueue", saveToDraft: input.mode === "draft", needsApproval: false, source: "RHI Pros Manager" } } }) });
   if (!response.ok) throw new Error("Buffer response unavailable; check Buffer before sending again.");
-  const body = await response.json() as { errors?: unknown[]; data?: { createPost?: { __typename?: string; post?: unknown } } };
-  // Never expose provider messages, which can contain private URLs or submitted text.
-  if (body.errors?.length) throw new BufferRejected("Buffer rejected the request. Check channel permissions and media requirements in Buffer.");
+  const body = await response.json() as { errors?: unknown[]; data?: { createPost?: { __typename?: string; post?: unknown; message?: unknown } } };
+  // Never expose raw provider messages, which can contain private URLs or tokens.
+  if (body.errors?.length) throw new BufferRejected(safeBufferRejectionReason(body.errors));
   const result = body.data?.createPost;
-  if (result?.__typename && result.__typename !== "PostActionSuccess") throw new BufferRejected("Buffer rejected this post. Check the channel connection, posting limits and media requirements in Buffer.");
+  if (result?.__typename && result.__typename !== "PostActionSuccess") throw new BufferRejected(safeBufferRejectionReason(result.message));
   return bufferPostSchema.parse(result?.post);
 }
 export async function readBufferPost(id: string, key: string, fetcher: typeof fetch = fetch) {

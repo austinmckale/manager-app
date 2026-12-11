@@ -12,7 +12,6 @@ import { AUDIO_RECEIVED } from "@/lib/intake-audio";
 import { GENERATION_ACTION } from "@/lib/marketing-evidence";
 import { INTAKE_PACK } from "@/lib/intake-delivery";
 import { REVIEW_APPROVAL, REVIEW_SUPERSEDED } from "@/lib/content-review";
-import { MarketingGenerateButton } from "@/components/marketing-generate-button";
 import { RyanRequestButton } from "@/components/ryan-request-button";
 import { PastJobIdea } from "@/components/past-jobs-list";
 import { demoPastJobIdea, suggestPastJob } from "@/lib/past-jobs";
@@ -61,8 +60,8 @@ function inboxQuery(input: { tests?: boolean; page?: number; jobId?: string; ope
 }
 
 function cardHref(card: InboxCardModel, tests: boolean, jobId: string, owner: boolean) {
-  const delivery = card.status === "scheduled" || card.status === "posted" || card.statusLabel === "Draft in Buffer" || card.statusLabel === "Send failed" || card.statusLabel === "Send unconfirmed";
-  if (owner && card.draftId && delivery) return `/marketing/buffer/send/${card.draftId}`;
+  const bufferDelivery = (card.status === "scheduled" || card.status === "posted" || card.statusLabel === "Draft in Buffer" || card.statusLabel === "Send failed" || card.statusLabel === "Send unconfirmed") && card.statusLabel !== "Marked posted";
+  if (owner && card.draftId && bufferDelivery) return `/marketing/buffer/send/${card.draftId}`;
   if ((card.action === "review") && card.draftId) return `/marketing/review/${card.draftId}`;
   return inboxQuery({ tests, jobId, open: card.id, hash: card.action === "notes" ? "#submission-notes" : "#submission-editor" });
 }
@@ -153,7 +152,7 @@ export default async function MarketingPage({ searchParams }: { searchParams: Pr
   const baseLogs = [...contextLogs, ...draftLogs].map(mapLog);
   const preliminary = buildInboxCards(photoList, baseLogs);
   const draftIds = [...new Set(preliminary.flatMap((card) => card.draftId ? [card.draftId] : []))];
-  const reviewLogs = draftIds.length ? await prisma.activityLog.findMany({ where: { orgId: auth.orgId, action: { in: [REVIEW_APPROVAL, REVIEW_SUPERSEDED, BUFFER_DELIVERY] }, OR: draftIds.map((id) => ({ metadata: { path: ["draftId"], equals: id } })) }, orderBy: { createdAt: "desc" }, take: 400 }) : [];
+  const reviewLogs = draftIds.length ? await prisma.activityLog.findMany({ where: { orgId: auth.orgId, action: { in: [REVIEW_APPROVAL, REVIEW_SUPERSEDED, BUFFER_DELIVERY, "marketing.manual.posted"] }, OR: draftIds.map((id) => ({ metadata: { path: ["draftId"], equals: id } })) }, orderBy: { createdAt: "desc" }, take: 400 }) : [];
   const cards = reviewLogs.length ? buildInboxCards(photoList, [...baseLogs, ...reviewLogs.map(mapLog)]) : preliminary;
   const scoped = jobFilter ? cards.filter((card) => card.jobId === jobFilter) : cards;
   const hiddenTests = scoped.filter((card) => card.test).length;
@@ -197,7 +196,7 @@ export default async function MarketingPage({ searchParams }: { searchParams: Pr
     {savedPack ? <p role="status" className="rounded-xl bg-teal-50 p-3 text-sm text-teal-950">Reusing “{savedPack.draft.packName || savedPack.jobName}”. The saved original stays unchanged; saving creates a new version.</p> : null}
     {opened && opened.test && !showTests ? <p className="text-sm text-slate-800">This marked test upload is open. It stays out of the list until you show test uploads.</p> : null}
     {savedPack ? <MarketingJobReview jobId={savedPack.jobId} jobName={savedPack.jobName} unsorted={false} jobs={editorJobs} photos={editorPhotos(savedPack.draft.assetIds, photos, signedUrls)} initialDraft={savedPack.draft} savedPackId={savedPack.id} submittedNote={savedPack.draft.sourceNotes} /> : null}
-    {!savedPack && opened ? <div className="space-y-2">{openedSubmissionId ? <div className="flex flex-wrap items-center gap-3"><MarketingGenerateButton submissionId={openedSubmissionId} hasDraft={Boolean(opened.draft)} cloudAi={cloudAi} />{generationSentence ? <p role="status" className="text-sm font-semibold text-slate-900">{generationSentence}</p> : null}</div> : null}<Link href={inboxQuery({ tests: showTests, jobId: jobFilter })} className={secondaryLink}>Close</Link><MarketingJobReview key={opened.id} jobId={opened.jobId} jobName={opened.jobName} unsorted={opened.unsorted} batchLabel={opened.title} jobs={editorJobs} photos={editorPhotos(opened.photoIds, photos, signedUrls)} initialDraft={opened.draft ?? undefined} savedPackId={opened.draftId ?? undefined} submittedNote={opened.summary} /></div> : null}
+    {!savedPack && opened ? <div className="space-y-2"><Link href={inboxQuery({ tests: showTests, jobId: jobFilter })} className={secondaryLink}>Close</Link><MarketingJobReview key={opened.id} jobId={opened.jobId} jobName={opened.jobName} unsorted={opened.unsorted} batchLabel={opened.title} jobs={editorJobs} photos={editorPhotos(opened.photoIds, photos, signedUrls)} initialDraft={opened.draft ?? undefined} savedPackId={opened.draftId ?? undefined} submittedNote={opened.summary} submissionId={openedSubmissionId} cloudAi={cloudAi} generationSentence={generationSentence} /></div> : null}
     <div className="flex flex-wrap items-center gap-3 text-sm">
       <Link href={inboxQuery({ tests: !showTests, jobId: jobFilter })} className="font-semibold text-slate-900 underline">{showTests ? "Hide test uploads" : "Show test uploads"}</Link>
       {jobFilter ? <Link href={inboxQuery({ tests: showTests })} className="font-semibold text-slate-900 underline">Show every submission</Link> : null}

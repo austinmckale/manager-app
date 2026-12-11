@@ -16,6 +16,9 @@ export function bufferStatus(post: BufferPost): BufferDelivery["status"] {
   // Buffer's docs also call a queued post "buffer" (createPost's saveToDraft), so both mean queued.
   return ({ draft: "draft", scheduled: "queued", buffer: "queued", sending: "sending", error: "failed", needs_approval: "needs_approval" } as const)[post.status] || "unknown";
 }
+function normalizeBufferText(value: string) {
+  return value.replace(/\r\n/g, "\n").trim();
+}
 export function postPatch(post: BufferPost): Partial<BufferDelivery> {
   const status = bufferStatus(post);
   const externalLink = post.externalLink && /^https:\/\//.test(post.externalLink) ? post.externalLink : null;
@@ -62,11 +65,21 @@ export async function sendApprovedToBuffer(command: BufferSendCommand, deps: Buf
       await deps.update(record.id, { status: "unknown", message: "Checking Buffer response. Do not resend; inspect Buffer if this remains unconfirmed." });
       mutationStarted = true;
       const post = await deps.create({ channel, text, imageUrls, mode: command.mode });
-      if (post.channelId !== channel.id || post.text !== text || post.assets.length !== ids.length) {
+      if (post.channelId !== channel.id || normalizeBufferText(post.text) !== normalizeBufferText(text) || post.assets.length !== ids.length) {
         results.push(await deps.update(record.id, { ...postPatch(post), status: "unknown", message: "Buffer returned different content or media. Inspect the saved post in Buffer before proceeding." }));
       } else results.push(await deps.update(record.id, postPatch(post)));
     } catch (error) {
-      results.push(await deps.update(record.id, { status: !mutationStarted || error instanceof BufferRejected ? "rejected" : "unknown", message: mutationStarted ? "Delivery could not be confirmed. Check Buffer before trying anything else; automatic retries are blocked to prevent duplicates." : "Photos or approval changed, or media preparation failed. Nothing was sent for this channel." }));
+      results.push(
+        await deps.update(record.id, {
+          status: !mutationStarted || error instanceof BufferRejected ? "rejected" : "unknown",
+          message:
+            error instanceof BufferRejected
+              ? error.message
+              : mutationStarted
+                ? "Delivery could not be confirmed. Check Buffer before trying anything else; automatic retries are blocked to prevent duplicates."
+                : "Photos or approval changed, or media preparation failed. Nothing was sent for this channel.",
+        }),
+      );
     }
   }
   return results;

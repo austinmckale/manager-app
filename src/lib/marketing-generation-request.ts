@@ -3,6 +3,13 @@ import { ARCHIVED_PHOTO_TAG } from "./marketing";
 
 export const ownerGenerationBodySchema = z.object({ submissionId: z.string().uuid() }).strict();
 
+export const ownerCloudGenerationBodySchema = z
+  .object({
+    submissionId: z.string().uuid(),
+    selectedAssetIds: z.array(z.string().uuid()).min(1).max(24).optional(),
+  })
+  .strict();
+
 export class OwnerGenerationError extends Error {
   readonly status: 404 | 409;
   constructor(status: 404 | 409, message: string) {
@@ -39,4 +46,33 @@ export function ownerAssetIds(orgId: string, inviteId: string, submissionId: str
   const assetIds = assets.flatMap((asset) => asset.job?.orgId === orgId && asset.tags.includes(`intake:${inviteId}`) && asset.tags.includes(`submission:${submissionId}`) && !asset.tags.includes(ARCHIVED_PHOTO_TAG) ? [asset.id] : []);
   if (!assetIds.length || assetIds.length > 24 || new Set(assetIds).size !== assetIds.length || fileAssetIds.some((id) => !assetIds.includes(id))) throw new OwnerGenerationError(409, "A selected photo is outside this submission.");
   return assetIds;
+}
+
+export function selectOwnerAssetIds(
+  orgId: string,
+  inviteId: string,
+  submissionId: string,
+  fileAssetIds: string[],
+  assets: OwnerAsset[],
+  selectedAssetIds?: readonly string[],
+) {
+  const receiptSet = new Set(fileAssetIds);
+  const validIds = assets.flatMap((asset) =>
+    asset.job?.orgId === orgId &&
+    asset.tags.includes(`intake:${inviteId}`) &&
+    asset.tags.includes(`submission:${submissionId}`) &&
+    !asset.tags.includes(ARCHIVED_PHOTO_TAG) &&
+    receiptSet.has(asset.id)
+      ? [asset.id]
+      : [],
+  );
+  if (!validIds.length || validIds.length > 24 || new Set(validIds).size !== validIds.length) {
+    throw new OwnerGenerationError(409, "A selected photo is outside this submission.");
+  }
+  if (!selectedAssetIds?.length) return validIds;
+  const validSet = new Set(validIds);
+  if (new Set(selectedAssetIds).size !== selectedAssetIds.length || selectedAssetIds.some((id) => !validSet.has(id))) {
+    throw new OwnerGenerationError(409, "A selected photo is outside this submission.");
+  }
+  return [...selectedAssetIds];
 }

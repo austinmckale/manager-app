@@ -7,6 +7,7 @@ import { prisma } from "@/lib/prisma";
 import { websiteProjectCatalog } from "@/lib/website-project-catalog";
 import { PostPicks, type PickCard } from "@/components/post-picks";
 import type { PickChannel } from "@/lib/post-picks-rules";
+import { isGeminiConfigured } from "@/lib/cloud-ai/gemini";
 
 export const dynamic = "force-dynamic";
 
@@ -44,13 +45,14 @@ export default async function PickPostsPage() {
       photos: pick.photos.slice(0, 3).map((photo) => ({ id: photo.id, url: urls.get(photo.storageKey) ?? "", description: photo.description })),
     }));
   }
+  const cloudAi = isGeminiConfigured();
   return <div className="space-y-4">
     <div>
       <p className="text-xs uppercase tracking-widest text-teal-700">Your posts, ready to go</p>
       <h2 className="mt-2 text-2xl font-semibold">Pick posts</h2>
-      <p className="mt-2 max-w-2xl text-sm text-slate-600">Every post here was written and checked by the AI on your PC, from Ryan&apos;s uploads and the website&apos;s past jobs. Picking one is your approval and sends it to Buffer. Nothing posts otherwise, and a job sent in the last 90 days is not offered again.</p>
+      <p className="mt-2 max-w-2xl text-sm text-slate-600">Every post here was written and checked by {cloudAi ? "Google AI Studio" : "the AI on your PC"}, from Ryan&apos;s uploads and the website&apos;s past jobs. Picking one is your approval and sends it to Buffer. Nothing posts otherwise, and a job posted in the last 90 days is not offered again.</p>
     </div>
     {demo ? <p className="rounded-xl bg-amber-50 p-3 text-sm text-amber-900">Example only. Filling, approving and sending are off.</p> : null}
-    <PostPicks cards={cards} channels={channels} channelError={channelError} unmadePastJobs={unmadePastJobs} demo={demo} />
+    <PostPicks cards={cards} channels={channels} channelError={channelError} unmadePastJobs={unmadePastJobs} demo={demo} cloudAi={cloudAi} />
   </div>;
 }

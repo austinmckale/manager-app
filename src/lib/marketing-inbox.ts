@@ -11,6 +11,7 @@ const APPROVED = "marketing.content.approved";
 const SUPERSEDED = "marketing.content.superseded";
 const INTAKE_PACK = "marketing.intake.pack.ready";
 const BUFFER_DELIVERY = "marketing.buffer.delivery";
+const MANUAL_POSTED = "marketing.manual.posted";
 
 export const inboxStatusOrder = ["needs_details", "needs_review", "ready_to_schedule", "processing", "received", "scheduled", "posted"] as const;
 export type InboxStatus = (typeof inboxStatusOrder)[number];
@@ -119,6 +120,14 @@ function bufferDelivery(logs: InboxLogInput[], draftId: string) {
   return { status, dueAt: text(meta(best.metadata)?.dueAt), sentAt: text(meta(best.metadata)?.sentAt), otherFailed };
 }
 
+function manualPostRecord(logs: InboxLogInput[], draftId: string) {
+  const row = newest(logs.filter((log) => log.action === MANUAL_POSTED && text(meta(log.metadata)?.draftId) === draftId));
+  if (!row) return null;
+  const rawChannels = meta(row.metadata)?.channels;
+  const channels = Array.isArray(rawChannels) ? rawChannels.filter((value): value is string => typeof value === "string") : [];
+  return { postedAt: text(meta(row.metadata)?.postedAt) || row.createdAt, channels };
+}
+
 function derive(input: {
   note: string;
   transcript: string;
@@ -127,6 +136,7 @@ function derive(input: {
   draft: boolean;
   approved: boolean;
   buffer: { status: string; dueAt: string; sentAt: string; otherFailed: boolean } | null;
+  manualPosted: { postedAt: string; channels: string[] } | null;
 }) {
   if (input.draft && input.approved && input.buffer) {
     const extra = input.generation === "queued" || input.generation === "running" ? " Another generation is still in progress." : input.generation === "held" ? " An earlier generation pass is still waiting on details." : "";
@@ -150,6 +160,19 @@ function derive(input: {
     if (input.buffer.status === "preparing" || input.buffer.status === "unknown" || input.buffer.status === "needs_approval") {
       return { status: "ready_to_schedule" as const, statusLabel: "Send unconfirmed", detail: `Buffer has not confirmed this yet. Check Buffer before sending again.${extra}`, actionLabel: "View delivery", action: "review" as const };
     }
+  }
+  if (input.draft && input.manualPosted) {
+    const channelText = input.manualPosted.channels
+      .map((channel) => (channel === "googlebusiness" ? "Google Business" : channel === "facebook" ? "Facebook" : channel))
+      .join(" & ");
+    const when = eastern(input.manualPosted.postedAt);
+    return {
+      status: "posted" as const,
+      statusLabel: "Marked posted",
+      detail: `Marked posted manually${channelText ? ` (${channelText})` : ""}${when ? ` at ${when}` : ""}.`,
+      actionLabel: "Review post",
+      action: "review" as const,
+    };
   }
   if (input.voice === "pending") {
     return { status: "processing" as const, statusLabel: "Processing", detail: "Voice transcription is not finished. The recording stays saved.", actionLabel: "View progress", action: "open" as const };
@@ -238,7 +261,7 @@ export function buildInboxCards(photos: InboxPhotoInput[], logs: InboxLogInput[]
     const photoNotes = items.map((photo) => submissionNote(photo.description).trim()).filter(Boolean);
     const markedNote = packs.some((log) => meta(log.metadata)?.isTest === true) || receipts.some((log) => meta(log.metadata)?.isTest === true) || isMarkedTestText(note);
     const test = submissionId ? markedNote : photoNotes.length > 0 && photoNotes.every((value) => isMarkedTestText(value));
-    const status = derive({ note, transcript, voice: voiceState, generation: generationStatus, draft: Boolean(draft), approved, buffer: draftLog ? bufferDelivery(logs, draftLog.id) : null });
+    const status = derive({ note, transcript, voice: voiceState, generation: generationStatus, draft: Boolean(draft), approved, buffer: draftLog ? bufferDelivery(logs, draftLog.id) : null, manualPosted: draftLog ? manualPostRecord(logs, draftLog.id) : null });
     const stageCounts = items.reduce(
       (counts, photo) => {
         if (photo.stage === "BEFORE") counts.before += 1;

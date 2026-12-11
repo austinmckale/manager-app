@@ -9,9 +9,10 @@ import { readDemoPacks, saveDemoPack } from "@/lib/saved-marketing";
 import { ARCHIVED_PHOTO_TAG, canPublishPhoto, marketingDraftSchema, prepareMarketingDraft, type MarketingDraft } from "@/lib/marketing";
 import { campaignUrl, downloadBlob, exportMarketingPack } from "@/lib/client/marketing-export";
 import { countPhotoStages, matchesStageFilter, photoStageBadge, stageCountPills, type PhotoStageFilter } from "@/lib/photo-stage";
+import { MarketingGenerateButton } from "@/components/marketing-generate-button";
 
 type Photo = { id: string; fileName: string; url: string; description: string; stage: "BEFORE" | "DURING" | "AFTER" | null; area: string | null; tags: string[]; mimeType: string | null; published: boolean; updatedAt: string };
-type Props = { jobId: string; jobName: string; unsorted: boolean; photos: Photo[]; jobs: { id: string; jobName: string }[]; initialDraft?: MarketingDraft; demo?: boolean; demoDraftId?: string; savedPackId?: string; batchLabel?: string; submittedNote?: string };
+type Props = { jobId: string; jobName: string; unsorted: boolean; photos: Photo[]; jobs: { id: string; jobName: string }[]; initialDraft?: MarketingDraft; demo?: boolean; demoDraftId?: string; savedPackId?: string; batchLabel?: string; submittedNote?: string; submissionId?: string; cloudAi?: boolean; generationSentence?: string };
 
 async function mutate(body: object) {
   const response = await fetch("/api/marketing", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -34,7 +35,7 @@ function PhotoDetails({ photo, onSaved }: { photo: Photo; onSaved: () => void })
   </details>;
 }
 
-export function MarketingJobReview({ jobId, jobName, unsorted, photos, jobs, initialDraft, demo = false, demoDraftId, savedPackId, batchLabel, submittedNote = "" }: Props) {
+export function MarketingJobReview({ jobId, jobName, unsorted, photos, jobs, initialDraft, demo = false, demoDraftId, savedPackId, batchLabel, submittedNote = "", submissionId = "", cloudAi = false, generationSentence = "" }: Props) {
   const router = useRouter();
   const usableDraft = initialDraft;
   const [selected, setSelected] = useState<string[]>(usableDraft?.assetIds.filter((id) => photos.some((photo) => photo.id === id)) ?? []);
@@ -100,7 +101,8 @@ export function MarketingJobReview({ jobId, jobName, unsorted, photos, jobs, ini
   }
 
   return <section id="submission-editor" className="rounded-2xl border border-slate-300 bg-white p-4">
-    <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="text-lg font-semibold text-slate-900">{batchLabel ?? (unsorted ? "Unsorted photos" : jobName)}</h3><p className="mt-1 text-sm text-slate-800">{chosen.length} selected. Choose the photos for this caption.</p></div><div className="flex flex-wrap gap-2">{afterPhotoIds.length > 0 && afterPhotoIds.length < photos.length ? <button type="button" className={button} disabled={busy} onClick={() => { setSelected(afterPhotoIds); setDirty(true); }}>Select all After ({afterPhotoIds.length})</button> : null}<button type="button" className={button} disabled={busy} onClick={() => { setSelected(chosen.length === photos.length ? [] : photos.map((photo) => photo.id)); setDirty(true); }}>{chosen.length === photos.length ? "Clear selection" : "Select all"}</button></div></div>
+    <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="text-lg font-semibold text-slate-900">{batchLabel ?? (unsorted ? "Unsorted photos" : jobName)}</h3><p className="mt-1 text-sm text-slate-800">{chosen.length} selected. Uncheck any blurry or extra shots before generating captions.</p></div><div className="flex flex-wrap gap-2">{afterPhotoIds.length > 0 && afterPhotoIds.length < photos.length ? <button type="button" className={button} disabled={busy} onClick={() => { setSelected(afterPhotoIds); setDirty(true); }}>Select all After ({afterPhotoIds.length})</button> : null}<button type="button" className={button} disabled={busy} onClick={() => { setSelected(chosen.length === photos.length ? [] : photos.map((photo) => photo.id)); setDirty(true); }}>{chosen.length === photos.length ? "Clear selection" : "Select all"}</button></div></div>
+    {submissionId ? <div className="mt-3 space-y-2"><MarketingGenerateButton submissionId={submissionId} selectedAssetIds={activeIds} totalPhotos={photos.length} hasDraft={Boolean(usableDraft)} cloudAi={cloudAi} />{generationSentence ? <p role="status" className="text-sm font-semibold text-slate-900">{generationSentence}</p> : null}</div> : null}
     {submittedNote ? <p id="submission-notes" className="mt-3 whitespace-pre-wrap text-sm text-slate-800">{submittedNote}</p> : <p id="submission-notes" className="mt-3 text-sm text-slate-800">No note or transcript is saved with these photos.</p>}
     {stagePills.length > 0 ? <div className="mt-3 flex flex-wrap gap-1.5">
       <button type="button" onClick={() => setStageFilter("ALL")} className={`rounded-full border px-2.5 py-1 text-xs font-semibold ${stageFilter === "ALL" ? "border-teal-800 bg-teal-50 text-teal-950" : "border-slate-300 bg-white text-slate-700"}`}>All ({photos.length})</button>

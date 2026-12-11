@@ -246,6 +246,7 @@ export async function transcribeAudioRow(
   audioId: string,
   deps: CloudAiDeps = {},
   deadlineMs?: number,
+  options?: { retryFailed?: boolean },
 ): Promise<{ ok: boolean; status: "transcribed" | "skipped" | "failed"; transcript?: string; model?: string; error?: string }> {
   const db = deps.prisma ?? defaultPrisma;
   const supabase = deps.supabase ?? defaultSupabase;
@@ -261,7 +262,8 @@ export async function transcribeAudioRow(
   if (meta.status === "transcribed" && typeof meta.transcript === "string") {
     return { ok: true, status: "transcribed", transcript: meta.transcript };
   }
-  if (meta.status !== "queued") return { ok: false, status: "skipped", error: "Recording is not queued." };
+  const canTranscribe = meta.status === "queued" || (Boolean(options?.retryFailed) && meta.status === "failed");
+  if (!canTranscribe) return { ok: false, status: "skipped", error: "Recording is not queued." };
 
   const inviteId = typeof meta.inviteId === "string" ? meta.inviteId : "";
   const storageKey = typeof meta.storageKey === "string" ? meta.storageKey : "";
@@ -368,6 +370,7 @@ export async function transcribeSubmissionAudio(
   submissionId: string,
   deps: CloudAiDeps = {},
   deadlineMs?: number,
+  options?: { retryFailed?: boolean },
 ): Promise<{ transcribed: number; failed: number }> {
   const db = deps.prisma ?? defaultPrisma;
   const rows = await db.activityLog.findMany({
@@ -384,8 +387,9 @@ export async function transcribeSubmissionAudio(
   let failed = 0;
   for (const row of rows) {
     const meta = row.metadata as { status?: string } | null;
-    if (meta?.status !== "queued") continue;
-    const res = await transcribeAudioRow(orgId, row.id, deps, deadlineMs);
+    const retryable = meta?.status === "queued" || (Boolean(options?.retryFailed) && meta?.status === "failed");
+    if (!retryable) continue;
+    const res = await transcribeAudioRow(orgId, row.id, deps, deadlineMs, options);
     if (res.status === "transcribed") transcribed++;
     else if (res.status === "failed") failed++;
   }
@@ -821,6 +825,7 @@ export async function runCloudGeneration(
     submissionId: string;
     actorId?: string | null;
     fromHeldRetry?: boolean;
+    assetIds?: string[];
   },
   deps: CloudAiDeps = {},
 ): Promise<{
@@ -860,10 +865,10 @@ export async function runCloudGeneration(
     return { id: genId, status: "completed", draftId, engine: "gemini", alreadyExists: true, approved: false, published: false };
   }
 
-  // Transcribe any queued voice audio attached to this submission before inspecting.
-  await transcribeSubmissionAudio(input.orgId, input.submissionId, deps, deadlineMs);
+  // Transcribe any queued or previously-failed voice audio attached to this submission before inspecting.
+  await transcribeSubmissionAudio(input.orgId, input.submissionId, deps, deadlineMs, { retryFailed: true });
 
-  const [assets, receiptRows, audioRows, existingGenRow] = await Promise.all([
+  const [fetchedAssets, receiptRows, audioRows, existingGenRow] = await Promise.all([
     db.fileAsset.findMany({
       where: {
         tags: { hasEvery: [`intake:${input.inviteId}`, `submission:${input.submissionId}`] },
@@ -894,7 +899,13 @@ export async function runCloudGeneration(
     db.activityLog.findUnique({ where: { id: genId } }),
   ]);
 
-  if (!assets.length || assets.length > 24) {
+  const assets = input.assetIds?.length
+    ? input.assetIds
+        .map((id) => fetchedAssets.find((asset) => asset.id === id))
+        .filter((asset): asset is (typeof fetchedAssets)[number] => Boolean(asset))
+    : fetchedAssets;
+
+  if (!assets.length || assets.length > 24 || (input.assetIds?.length && assets.length !== input.assetIds.length)) {
     return {
       id: genId,
       status: "failed",
@@ -1311,20 +1322,39 @@ export async function runCloudContentReview(
       if (claimed.count !== 1) return { reviewed: false, status: "skipped", passed: false };
     }
 
-    const images = await downloadResizedPhotos(supabase, context.assets);
     const sources: EvidenceSources = {
       notes: context.originals.receiptNotes.join("\n\n"),
       voice: context.audio.map((audio) => audio.transcript).filter(Boolean).join("\n\n"),
       owner: context.draft.sourceNotes,
     };
-    const inspected = await inspectWithGemini({ photos: images, sources, postType: context.draft.postType }, deps, deadlineMs);
+    const cachedEvidence = await findCachedEvidence(
+      db,
+      orgId,
+      context.draftId,
+      context.draft.assetIds,
+      sources,
+      context.draft.postType,
+    );
+    let evidence: MarketingEvidence;
+    let inspectedModel = "cached";
+    let imagesChecked = context.assets.length;
+    if (cachedEvidence) {
+      evidence = cachedEvidence;
+      imagesChecked = cachedEvidence.photos.length;
+    } else {
+      const images = await downloadResizedPhotos(supabase, context.assets);
+      const inspected = await inspectWithGemini({ photos: images, sources, postType: context.draft.postType }, deps, deadlineMs);
+      evidence = inspected.evidence;
+      inspectedModel = inspected.model;
+      imagesChecked = images.length;
+    }
     const block = publicationBlock(sources);
     const posted = { social: context.draft.social, googleBusiness: context.draft.googleBusiness };
-    const audit = block || inspected.evidence.reasons.length
+    const audit = block || evidence.reasons.length
       ? null
-      : await auditDraftWithGemini(posted, inspected.evidence, deps, deadlineMs);
+      : await auditDraftWithGemini(posted, evidence, deps, deadlineMs);
 
-    const issues = audit?.issues ?? inspected.evidence.reasons;
+    const issues = audit?.issues ?? evidence.reasons;
     const findings = buildFindingsFromIssues(context.draft, issues, block);
     const summary = block
       ? block.title
@@ -1336,7 +1366,7 @@ export async function runCloudContentReview(
     if (audit?.issues.length && hasTime(deadlineMs, 14_000)) {
       try {
         fixes = await proposeCloudCaptionFixes({
-          evidence: inspected.evidence,
+          evidence,
           draft: context.draft,
           issues: audit.issues,
           voice: await voiceContext(db, orgId),
@@ -1357,10 +1387,10 @@ export async function runCloudContentReview(
       ...runningMeta,
       status: "completed" as const,
       completedAt: clock().toISOString(),
-      engine: `gemini:${audit?.model ?? inspected.model}`,
+      engine: `gemini:${audit?.model ?? inspectedModel}`,
       policyVersion: REVIEW_POLICY_VERSION,
-      evidence: inspected.evidence,
-      imagesChecked: images.length,
+      evidence,
+      imagesChecked,
       ...(fixes ? { fixes } : {}),
       result: { summary, findings },
     };
@@ -1370,7 +1400,7 @@ export async function runCloudContentReview(
     });
 
     const hasBlocker = findings.some((finding) => finding.severity === "blocker" && !cosmeticFinding(finding.detail));
-    const hasEvidenceBlock = inspected.evidence.reasons.some((reason) => !cosmeticFinding(reason));
+    const hasEvidenceBlock = evidence.reasons.some((reason) => !cosmeticFinding(reason));
     return { reviewed: true, status: "completed", passed: !hasBlocker && !hasEvidenceBlock };
   } catch (error) {
     const reason = safeCloudError(error, "Google AI Studio review failed or evidence changed.");
@@ -1425,21 +1455,41 @@ function extractRegenerateNote(instruction: string): string {
   return match ? match[1].trim() : "";
 }
 
-/** Walks parentDraftId chain up to 5 hops to reuse already-checked photo evidence for the same asset set. */
+/** Walks parentDraftId chain up to 5 hops to reuse already-checked photo evidence for matching sources & asset subset. */
 async function findCachedEvidence(
   db: PrismaClient,
   orgId: string,
   startDraftId: string,
   expectedAssetIds: readonly string[],
+  sources: EvidenceSources,
+  postType: "project" | "company_life",
 ): Promise<MarketingEvidence | null> {
-  const expectedSet = [...expectedAssetIds].sort().join(",");
   let currentId: string | undefined = startDraftId;
   for (let hop = 0; hop < 5 && currentId; hop++) {
     const ctx = await loadContentReview(orgId, currentId, db);
     if (!ctx) break;
-    if (ctx.review?.evidence) {
-      const checkedSet = ctx.review.evidence.photos.map((p) => p.assetId).sort().join(",");
-      if (checkedSet === expectedSet) return ctx.review.evidence;
+    const cached = ctx.review?.evidence;
+    if (
+      cached &&
+      cached.postType === postType &&
+      cached.sources.notes === sources.notes &&
+      cached.sources.voice === sources.voice &&
+      cached.sources.owner === sources.owner
+    ) {
+      const byId = new Map(cached.photos.map((photo) => [photo.assetId, photo]));
+      const subset = expectedAssetIds.flatMap((id) => {
+        const match = byId.get(id);
+        return match ? [match] : [];
+      });
+      if (subset.length === expectedAssetIds.length) {
+        return assessEvidence({
+          postType,
+          photos: subset,
+          notes: cached.notes,
+          sources,
+          assetIds: [...expectedAssetIds],
+        });
+      }
     }
     const row: { metadata: Prisma.JsonValue | null } | null = await db.activityLog.findFirst({
       where: { id: currentId, orgId, action: DRAFT_SAVED_ACTION },
@@ -1506,17 +1556,17 @@ export async function runCloudCaptionRevision(
       const unlocked = POSTED_CAPTION_FIELDS.filter((field) => locked[field] === undefined);
       if (!unlocked.length) throw new Error("Both posts are kept.");
 
+      const sources: EvidenceSources = {
+        notes: context.originals.receiptNotes.join("\n\n"),
+        voice: context.audio.map((audio) => audio.transcript).filter(Boolean).join("\n\n"),
+        owner: context.draft.sourceNotes,
+      };
       let evidence: MarketingEvidence | null = !rev.apply
-        ? await findCachedEvidence(db, orgId, context.draftId, context.draft.assetIds)
+        ? await findCachedEvidence(db, orgId, context.draftId, context.draft.assetIds, sources, context.draft.postType)
         : null;
       let inspectModel = geminiModelLabel();
       if (!evidence) {
         const images = await downloadResizedPhotos(supabase, context.assets);
-        const sources: EvidenceSources = {
-          notes: context.originals.receiptNotes.join("\n\n"),
-          voice: context.audio.map((audio) => audio.transcript).filter(Boolean).join("\n\n"),
-          owner: context.draft.sourceNotes,
-        };
         const inspected = await inspectWithGemini({ photos: images, sources, postType: context.draft.postType }, deps, deadlineMs);
         evidence = inspected.evidence;
         inspectModel = inspected.model;
